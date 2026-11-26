@@ -1106,6 +1106,11 @@ class Envs:
     # power of two no larger than SGLANG_AMD_FLYDSL_MEGA_MOE_MTPR.
     SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR = EnvInt(0)
     SGLANG_AMD_FLYDSL_MEGA_QUANT = EnvStr("")
+    # aiter MegaMoE implementation: "v2" (MegaMoEV2) or "gfx942" (MegaMoEGfx942, aiter
+    # PR #8530 ported to EP4: decode steps on small_M, extend steps on the main path,
+    # or on large_M with SGLANG_AMD_FLYDSL_MEGA_GFX942_LARGE_M=1).
+    SGLANG_AMD_FLYDSL_MEGA_IMPL = EnvStr("v2")
+    SGLANG_AMD_FLYDSL_MEGA_GFX942_LARGE_M = EnvBool(False)
     SGLANG_AITER_MEGA_RANK_SYNC = EnvBool(False)
     SGLANG_AITER_MEGA_EPLB_PREFILL_ONLY = EnvBool(False)
     SGLANG_AITER_MEGA_EPLB_FUSED_MAP_RECORD = EnvBool(False)

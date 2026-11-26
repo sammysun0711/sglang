@@ -1,6 +1,13 @@
 # Copyright 2023-2024 SGLang Team
 # Licensed under the Apache License, Version 2.0.
-"""Aiter MegaMoEV2 adapter for the SGLang MegaMoE hooks."""
+"""Aiter MegaMoEV2 and MegaMoEGfx942 adapters for the SGLang MegaMoE hooks.
+
+SGLANG_AMD_FLYDSL_MEGA_IMPL picks the aiter op: "v2" (default, MegaMoEV2) or "gfx942"
+(MegaMoEGfx942 from aiter PR #8530, EP4 port). The gfx942 path follows the PR's own
+sglang adapter (sammysun0711/sglang tq/mega-a8w4-gfx942-pr), fitted to this tree:
+one instance per layer shape runs decode steps on small_M at
+SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR and extend steps on the main path (or large_M).
+"""
 
 from __future__ import annotations
 
@@ -31,6 +38,14 @@ logger = logging.getLogger(__name__)
 
 _MORI_SHMEM_READY = False
 _MEGA_MOE_INSTANCE: dict = {}
+
+
+@functools.cache
+def _impl() -> str:
+    impl = envs.SGLANG_AMD_FLYDSL_MEGA_IMPL.get() or "v2"
+    if impl not in ("v2", "gfx942"):
+        raise ValueError(f"SGLANG_AMD_FLYDSL_MEGA_IMPL={impl!r}: 'v2' or 'gfx942'")
+    return impl
 
 
 def _import_aiter_megamoe():
@@ -145,6 +160,10 @@ def _ensure_mori_shmem() -> None:
 def build_mega_moe_experts_weights(layer) -> None:
     if getattr(layer, "_mega_moe_weights_built", False):
         return
+    if _impl() == "gfx942":
+        _build_gfx942_weights(layer)
+        layer._mega_moe_weights_built = True
+        return
 
     backend = _import_aiter_megamoe()
 
@@ -182,6 +201,127 @@ def build_mega_moe_experts_weights(layer) -> None:
     layer.w2_weight.data = layer._mega_w2.view(experts, -1)
     w2_scale.data = layer._mega_w2_scale.view(experts, -1)
     layer._mega_moe_weights_built = True
+
+
+def _build_gfx942_weights(layer) -> None:
+    """MXFP4 experts -> MegaMoEGfx942's fd2 form (prepare_weights), once per layer.
+
+    prepare_weights returns each scale as one byte buffer: every expert's rewritten
+    1x32 scales, then every expert's int32 per-channel maximum codes. The kernels take
+    the whole buffer; the parameters become per-expert views of its two parts (the
+    tail as an extra parameter), so EPLB, which moves rows [expert] of every expert
+    parameter in place, moves both parts and the buffer stays consistent.
+    """
+    from aiter.ops.flydsl.kernels.mega_moe_gfx942 import MegaMoEGfx942, eligible
+    from aiter.ops.shuffle import shuffle_scale_a16w4, shuffle_weight_a16w4
+
+    quant = envs.SGLANG_AMD_FLYDSL_MEGA_QUANT.get() or "a8w4"
+    if quant != "a8w4":
+        raise ValueError(f"MegaMoEGfx942 here runs MXFP4 experts (a8w4), got {quant}")
+    experts = layer.w13_weight.shape[0]
+    shape = dict(
+        world_size=layer.moe_ep_size,
+        model_dim=layer.hidden_size,
+        inter_dim=layer.w13_weight.shape[1] // 2,
+        experts=layer.num_experts,
+        topk=layer.top_k,
+    )
+    # The converted experts run nowhere but MegaMoE: refuse an unsupported layer now.
+    if not eligible(**shape, quant=quant):
+        raise ValueError(f"aiter MegaMoEGfx942 does not run this MoE layer ({shape})")
+
+    def scale_param(name):
+        scale = getattr(layer, name, None)
+        if scale is None:
+            scale = getattr(layer, name + "_inv", None)
+        if scale is None:
+            raise AttributeError(f"Aiter MegaMoE weight scale {name} is missing")
+        return scale
+
+    w13_scale = scale_param("w13_weight_scale")
+    w2_scale = scale_param("w2_weight_scale")
+    w1, w1_scale, w2, w2_scale_buf = MegaMoEGfx942.prepare_weights(
+        shuffle_weight_a16w4(layer.w13_weight.data, 16, False),
+        shuffle_scale_a16w4(
+            w13_scale.data.view(-1, w13_scale.shape[-1]), experts, False
+        ),
+        shuffle_weight_a16w4(layer.w2_weight.data, 16, False),
+        shuffle_scale_a16w4(w2_scale.data.view(-1, w2_scale.shape[-1]), experts, False),
+    )
+    layer._mega_quant = quant
+    layer._mega_w1, layer._mega_w1_scale = w1, w1_scale
+    layer._mega_w2, layer._mega_w2_scale = w2, w2_scale_buf
+
+    def split(buf, channels):
+        tail = experts * channels * 4
+        head = buf.numel() - tail
+        return buf[:head].view(experts, -1), buf[head:].view(torch.int32).view(
+            experts, channels
+        )
+
+    # Swap the storage so the original experts are freed.
+    layer.w13_weight.data = w1
+    w13_scale.data, w13_tail = split(w1_scale, w1.shape[1])
+    layer.w2_weight.data = w2
+    w2_scale.data, w2_tail = split(w2_scale_buf, w2.shape[1])
+    layer.register_parameter(
+        "w13_mega_tail_exp", torch.nn.Parameter(w13_tail, requires_grad=False)
+    )
+    layer.register_parameter(
+        "w2_mega_tail_exp", torch.nn.Parameter(w2_tail, requires_grad=False)
+    )
+
+
+def _get_or_build_mega_moe_gfx942(
+    layer,
+    *,
+    model_dim: int,
+    inter_dim: int,
+    experts: int,
+    topk: int,
+    swiglu_limit: float,
+):
+    rank, world = _ep_rank_world()
+    quant = layer._mega_quant
+    key = ("gfx942", quant, rank, world, model_dim, inter_dim, experts, topk, swiglu_limit)
+    mega = _MEGA_MOE_INSTANCE.get(key)
+    if mega is not None:
+        return mega
+    _ensure_mori_shmem()
+    from aiter.ops.flydsl.kernels.mega_moe_gfx942 import MegaMoEGfx942
+
+    # One instance, built on the first (eager) call like MegaMoEV2's capacities:
+    # decode steps run small_M at the decode capacity, extend steps the main path
+    # (or large_M: an instance builds only one of the two).
+    decode_mtpr = _decode_mtpr()
+    large_m = envs.SGLANG_AMD_FLYDSL_MEGA_GFX942_LARGE_M.get()
+    mega = MegaMoEGfx942(
+        rank=rank,
+        world_size=world,
+        model_dim=model_dim,
+        inter_dim=inter_dim,
+        experts=experts,
+        topk=topk,
+        w1=layer._mega_w1,
+        w1_scale=layer._mega_w1_scale,
+        w2=layer._mega_w2,
+        w2_scale=layer._mega_w2_scale,
+        max_tok_per_rank=_mtpr(),
+        quant=quant,
+        swiglu_limit=swiglu_limit,
+        small_m_mtprs=(decode_mtpr or 1,),
+        small_m_enabled=decode_mtpr > 0,
+        large_m_enabled=large_m,
+    )
+    logger.info(
+        "Aiter MegaMoEGfx942 %s: extend on %s (max_tok_per_rank=%d), small_M mtpr=%d",
+        quant,
+        "large_M" if mega.large_m_available else "the main path",
+        _mtpr(),
+        mega.small_m_mtpr,
+    )
+    _MEGA_MOE_INSTANCE[key] = mega
+    return mega
 
 
 def _get_or_build_mega_moe(
@@ -240,7 +380,10 @@ def refresh_after_expert_update(routed_experts_weights) -> None:
     MegaMoE derived from their scales, which captured graphs read by address."""
     data_ptrs = {tensor.data_ptr() for tensor in routed_experts_weights}
     for mega in _MEGA_MOE_INSTANCE.values():
-        mega.refresh_sref(data_ptrs)
+        # MegaMoEGfx942 derives nothing from the scales: EPLB moved both parts of
+        # its scale buffers through the per-expert parameter views.
+        if hasattr(mega, "refresh_sref"):
+            mega.refresh_sref(data_ptrs)
 
 
 def should_use_mega_moe(moe: DeepseekV2MoE, hidden_states: torch.Tensor) -> bool:
@@ -248,7 +391,9 @@ def should_use_mega_moe(moe: DeepseekV2MoE, hidden_states: torch.Tensor) -> bool
         return False
     if not getattr(moe.experts, "_mega_moe_weights_built", False):
         return False
-    if get_is_capture_mode():
+    if get_is_capture_mode() or _impl() == "gfx942":
+        # gfx942: the experts are in a form only MegaMoEGfx942 reads, so there is no
+        # fallback; an oversized batch fails loudly in _run_mega_routed.
         return True
     global_num_tokens = get_dp_global_num_tokens()
     if global_num_tokens and not is_dsa_enable_prefill_cp():
@@ -288,7 +433,9 @@ def _should_overlap_shared_and_routed(
     moe: DeepseekV2MoE,
     num_tokens: int,
 ) -> bool:
-    if envs.SGLANG_AITER_MEGA_RANK_SYNC.get():
+    if envs.SGLANG_AITER_MEGA_RANK_SYNC.get() or _impl() == "gfx942":
+        # MegaMoEGfx942's small_M kernel spins on its peers, so it needs the whole GPU:
+        # the shared expert stays on the main stream.
         return False
     return (
         moe.alt_stream is not None
@@ -359,6 +506,28 @@ def _run_mega_routed(
     assert x_in.shape[0] <= selected_mtpr, (
         f"Aiter MegaMoE local tokens {x_in.shape[0]} exceed MTPR {selected_mtpr}"
     )
+    if _impl() == "gfx942":
+        layer = moe.experts
+        mega = _get_or_build_mega_moe_gfx942(
+            layer,
+            model_dim=hidden_size,
+            inter_dim=moe.config.moe_intermediate_size,
+            experts=experts,
+            topk=topk,
+            swiglu_limit=float(getattr(moe.config, "swiglu_limit", 0.0) or 0.0),
+        )
+        mega.bind_weights(
+            layer._mega_w1, layer._mega_w1_scale, layer._mega_w2, layer._mega_w2_scale
+        )
+        if selected_mtpr == mega.small_m_mtpr:
+            output = mega.forward_small_m(
+                x_in, topk_weights, topk_ids, max_tokens=selected_mtpr
+            )[:num_tokens]
+        else:
+            output = mega.forward(x_in, topk_weights, topk_ids)[:num_tokens]
+        if not moe.routed_scaling_factor_fused_in_topk:
+            output.mul_(moe.routed_scaling_factor)
+        return output
     mega = _get_or_build_mega_moe(
         moe.experts,
         model_dim=hidden_size,

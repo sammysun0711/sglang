@@ -104,6 +104,7 @@ from sglang.srt.layers.linear import (
 )
 from sglang.srt.layers.logits_processor import LogitsProcessor
 from sglang.srt.layers.moe import (
+    a8w4_tp_moe,
     get_moe_a2a_backend,
     get_moe_runner_backend,
     post_experts_all_reduce,
@@ -988,6 +989,10 @@ class DeepseekV2MoE(nn.Module):
                     )
                     self.shared_experts_weight_block_size = self.shared_experts.gate_up_proj.quant_method.quant_config.weight_block_size
 
+        # SGLANG_AMD_A8W4_SHARED=fused|split: the a8w4 TP MoE runs the shared expert.
+        self.a8w4_fused_shared = False
+        a8w4_tp_moe.attach_shared(self)
+
         self.top_k = config.num_experts_per_tok
 
         if (
@@ -1760,6 +1765,8 @@ class DeepseekV2MoE(nn.Module):
         gemm_output_zero_allocator: BumpAllocator = None,
         pre_quant_input: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
     ):
+        if getattr(self, "a8w4_fused_shared", False):
+            return None
         if (hidden_states.shape[0] > 0) and (self.num_fused_shared_experts == 0):
             if pre_quant_input is None and _is_hip:
                 # SGLANG_HIP_FFN_NORM_MXFP8: the FFN norm launch's fp8 + ue8m0 of these rows

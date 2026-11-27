@@ -29,6 +29,7 @@ from sglang.srt.layers.amx_utils import (
 )
 from sglang.srt.layers.dp_attention import is_allocation_symmetric
 from sglang.srt.layers.moe import MoeRunner, MoeRunnerBackend, MoeRunnerConfig
+from sglang.srt.layers.moe import a8w4_tp_moe
 from sglang.srt.layers.moe.moe_runner.deep_gemm import DeepGemmMoeQuantInfo
 from sglang.srt.layers.moe.moe_runner.flashinfer_trtllm import (
     FlashInferTrtllmFp8MoeQuantInfo,
@@ -1968,6 +1969,17 @@ class Fp8MoEMethod(FusedMoEMethodBase):
                 build_mega_moe_experts_weights(layer)
                 return
 
+            # SGLANG_AMD_TP_MOE_IMPL=a8w4: the a8w4 TP MoE converts the unpadded
+            # packed FP4 experts itself.
+            elif a8w4_tp_moe.enabled():
+                if self.dequant_fp4_to_fp8:
+                    raise ValueError(
+                        "SGLANG_AMD_TP_MOE_IMPL=a8w4 needs the packed FP4 experts; "
+                        "unset SGLANG_DSV4_FP4_DEQUANT."
+                    )
+                a8w4_tp_moe.build_weights(layer)
+                return
+
             # AMD FP4 experts: use aiter's native MXFP4 MoE path.
             elif not self.dequant_fp4_to_fp8:
                 gu_intv = envs.SGLANG_USE_AITER_MOE_GU_ITLV.get()
@@ -3418,6 +3430,13 @@ class Fp8MoEMethod(FusedMoEMethodBase):
 
         x = dispatch_output.hidden_states
         moe_runner_config = self.moe_runner_config
+
+        if getattr(layer, "a8w4_weight", None) is not None:
+            return StandardCombineInput(
+                hidden_states=a8w4_tp_moe.forward(
+                    layer, dispatch_output, moe_runner_config
+                )
+            )
 
         if _is_npu and self.is_fp4_expert:
             from sglang.srt.layers.moe.moe_runner.ascend import AscendQuantInfo

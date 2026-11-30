@@ -767,6 +767,7 @@ class Scheduler(
         # Init prefill kv split size when deterministic inference is enabled with various attention backends
         self.init_deterministic_inference_config()
         self.init_dsa_kpool_truncation_align()
+        self.init_qsa_truncation_align()
         self.init_mamba_truncation_align()
         self.check_truncation_align_fits_chunk()
 
@@ -1949,6 +1950,24 @@ class Scheduler(
         else:
             self.truncation_align_size = math.lcm(
                 self.truncation_align_size, dsa_index_kpool
+            )
+
+    def init_qsa_truncation_align(self):
+        """QSA's compressed-index write plan asserts a chunked extend starts on a
+        compress_ratio group boundary, which a cut need not land on otherwise (the
+        ignore_eos admission, exact chunk fill on gfx95). Use the LCM to preserve
+        any existing alignment."""
+        from sglang.srt.layers.attention.qsa.config import parse_qsa_profile
+
+        profile = parse_qsa_profile(self.model_config.hf_config)
+        if profile is None:
+            return
+
+        if self.truncation_align_size is None:
+            self.truncation_align_size = profile.compress_ratio
+        else:
+            self.truncation_align_size = math.lcm(
+                self.truncation_align_size, profile.compress_ratio
             )
 
     def init_mamba_truncation_align(self):

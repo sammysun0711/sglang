@@ -1380,6 +1380,29 @@ class TestPrefillAdder(CustomTestCase):
         self.assertEqual(req.extend_end, 64 + 128)
         self.assertEqual(adder.rem_chunk_tokens, 0)
 
+    def test_ignore_eos_chunk_cut_lands_on_truncation_align(self):
+        # QSA compresses each 4-token group once: a cut inside a group leaves the
+        # next chunk's prefix off the group grid.
+        self.mock_tree_cache.disable = True
+        self.mock_tree_cache.supports_mamba.return_value = False
+        self.mock_token_allocator.available_size.return_value = 4096
+        for align, extend_end in ((None, 101), (4, 100)):
+            with self.subTest(align=align):
+                adder = self.create_adder(
+                    self.create_running_batch(), rem_chunk_tokens=101
+                )
+                req = self.create_mock_req(f"cut-{align}", priority=0, max_new_tokens=8)
+                req.sampling_params.ignore_eos = True
+                req.origin_input_ids = list(range(512))
+                req.full_untruncated_fill_ids = list(range(512))
+
+                adder.add_one_req(
+                    req, has_chunked_req=False, truncation_align_size=align
+                )
+
+                self.assertIs(adder.new_chunked_req, req)
+                self.assertEqual(req.extend_end, extend_end)
+
     def create_sharded_adder(
         self,
         *,

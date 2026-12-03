@@ -46,7 +46,12 @@ def build_gfx942_weights(layer):
         or cfg.apply_router_weight_on_input
         or not cfg.is_gated
     ):
-        raise ValueError(f"Unsupported gfx942 MegaMoE routed experts: {quant}, {shape}")
+        raise ValueError(
+            f"Unsupported gfx942 MegaMoE routed experts: {quant}, {shape}, "
+            f"activation={cfg.activation}. See aiter.ops.flydsl.kernels."
+            "mega_moe_gfx942.eligible for supported GPUs and shapes. "
+            "Use gated experts without fused shared experts or input router weighting."
+        )
 
     if quant == "a8w4":
         e = w1.shape[0]

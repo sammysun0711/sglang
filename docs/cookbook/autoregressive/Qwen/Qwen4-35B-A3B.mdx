@@ -1,0 +1,186 @@
+---
+title: Qwen4-35B-A3B
+description: "Deploy Qwen4-35B-A3B with SGLang — day-0 BF16 recipe on AMD MI355X (TP1, aiter, EAGLE 3/1/4) with the gfx950 SGLang-only opts measured at ISL 8192 / OSL 1024."
+tag: NEW
+---
+
+## Deployment
+
+<a id="install" />
+
+<Accordion title="Install SGLang">
+
+The verified MI355X cell needs the Qwen4 MoE loader plus the four `[Perf] [AMD]` commits on `perf/qwen4-35b-a3b-sglang` tip `d2b1f34b3b` (QSA split-K decode/verify, HC combine+norm with BLAS prefill mix, fused 1-D M-RoPE, packed GDN in_proj + tuned row-major small-M GEMMs). Those are not in an SGLang release yet.
+
+<Tabs>
+
+<Tab title="Docker (local image)">
+
+Build the day-0 image from the local Dockerfile (base `rocm/sgl-dev:v0.5.23-rocm10-mi35x-20261122`, editable checkout pinned to `d2b1f34b3b`, plus the tuned AITER FMOE / FlyDSL cache under `/sgl-workspace/qwen4`):
+
+```bash Command
+docker build --network=host \
+  -t qwen4-35b-a3b-sglang:v0.5.23-rocm10-mi35x-d2b1f34b3b \
+  /path/to/qwen4_image
+```
+
+Then run the **Docker** output of the command panel below in that image. Mount the day-0 checkpoint and point `--model-path` at it (or set the Deploy panel's model name to the mounted path).
+
+</Tab>
+
+<Tab title="Python (editable checkout)">
+
+```bash Command
+cd /sgl-workspace/sglang
+git fetch <bundle-or-remote> perf/qwen4-35b-a3b-sglang
+git checkout d2b1f34b3b
+pip install -e python
+```
+
+Then run the **Python** output of the command panel below. Export the same AITER env the cell lists (and, when you have them, `AITER_CONFIG_FMOE` / `FLYDSL_RUNTIME_CACHE_DIR`).
+
+</Tab>
+
+</Tabs>
+
+</Accordion>
+
+Pick **MI355X + BF16 + Balanced** to generate the launch command. The cell is a single-GPU TP1 recipe with EAGLE 3/1/4; on an 8-GPU MI355X host run eight independent servers (`CUDA_VISIBLE_DEVICES=0` … `7`), not TP8.
+
+import { Deployment } from "/src/snippets/_deployment.jsx";
+import { config }     from "/src/snippets/configs/Qwen/qwen4-35b-a3b.jsx";
+import { benchmarks } from "/src/snippets/configs/Qwen/qwen4-35b-a3b-benchmarks.jsx";
+
+<Deployment config={config} benchmarks={benchmarks} />
+
+## Playground
+
+The Playground is where you experiment with **SGLang features beyond the verified matrix**. The Deploy panel above only emits the signed-off MI355X cell; the Playground lets you turn on additional knobs on top of it.
+
+import { Playground } from "/src/snippets/_playground.jsx";
+
+<Playground config={config} />
+
+## 1. Model Introduction
+
+**Qwen4-35B-A3B** is a day-0 multimodal Mixture-of-Experts checkpoint in the Qwen4-Exp family — the same hybrid architecture line as [Qwen3.8-Flash-Next](/cookbook/autoregressive/Qwen/Qwen3.8-Flash-Next) (Gated DeltaNet + Qwen Sparse Attention, hyper-connections, n-gram embedding, in-checkpoint MTP), sized at **35B total / ~3B active** per token with 256 routed experts (top-8) plus a shared expert.
+
+<table style={{width: "100%", borderCollapse: "collapse", tableLayout: "fixed"}}>
+  <colgroup>
+    <col style={{width: "22%"}} />
+    <col style={{width: "48%"}} />
+    <col style={{width: "30%"}} />
+  </colgroup>
+  <thead>
+    <tr style={{borderBottom: "2px solid #d55816"}}>
+      <th style={{textAlign: "left", padding: "10px 12px", fontWeight: 700}}>Precision</th>
+      <th style={{textAlign: "left", padding: "10px 12px", fontWeight: 700}}>Checkpoint</th>
+      <th style={{textAlign: "left", padding: "10px 12px", fontWeight: 700}}>Where it runs</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr style={{background: "rgba(255,255,255,0.02)"}}>
+      <td style={{padding: "9px 12px"}}><strong>BF16</strong></td>
+      <td style={{padding: "9px 12px"}}>Day-0 local weights (<code>Qwen4-35B-A3B-1118</code>); HF id <code>Qwen/Qwen4-35B-A3B</code> when published</td>
+      <td style={{padding: "9px 12px"}}>MI355X (TP1)</td>
+    </tr>
+  </tbody>
+</table>
+
+**Architecture (text tower):** 40 layers with a 3:1 GDN / full-attention cadence, QSA on the full-attention layers (`indexer_budget` 2048, compress ratio 4), hyper-connections (`hc_count` 4), head dim 256, MoE intermediate 512. Native context length up to 1,048,576 tokens; the verified cell pins `--context-length 262144`.
+
+**Recommended generation:** the checkpoint's `generation_config.json` ships thinking defaults `temperature=1.0`, `top_k=20`, `top_p=0.95`. Leave sampling unset for thinking mode.
+
+**License:** Apache 2.0 (see the model card).
+
+## 2. Configuration Tips
+
+- **One GPU per server.** The measured shape is TP1. Pin the card with `CUDA_VISIBLE_DEVICES` (ROCm reads that, not `HIP_VISIBLE_DEVICES`). An 8-GPU node is eight replicas, not `--tp-size 8`.
+- **Aiter stack.** The cell sets `SGLANG_USE_AITER=1`, `SGLANG_USE_AITER_UNIFIED_ATTN=1`, `AITER_FLYDSL_FORCE=1`, `AITER_ONLINE_TUNE=0`, and `--attention-backend aiter` plus `--linear-attn-verify-backend aiter` so both the full-attention and GDN verify paths stay on aiter.
+- **Tuned MoE / FlyDSL tables.** The local image ships `AITER_CONFIG_FMOE=/sgl-workspace/qwen4/tuned_fmoe_merged.csv` and `FLYDSL_RUNTIME_CACHE_DIR=/sgl-workspace/qwen4/flydsl_cache`. Drop those two env vars to use AITER's online defaults; the SGLang-side opts still apply.
+- **EAGLE 3/1/4 + graphs.** `--speculative-algorithm EAGLE` with 3 steps / topk 1 / 4 draft tokens, `--max-running-requests 32`, and `--cuda-graph-config '{"decode":{"backend":"full","max_bs":32}}'`. `--disable-radix-cache` matches the measured run (prefix cache off).
+- **Working directory.** A cwd that contains an `aiter/` or `sglang/` checkout shadows the installed packages — start the server from `/tmp` (or any empty dir), as the formalized `serve_qwen4_35b_a3b.sh` does.
+- **Reproduce the 8k/1k sweep.** After the server is up, the Deploy panel's reproduce command matches `bench_qwen4_35b_a3b.sh` (`--random-range-ratio 1`, 10×concurrency prompts, 2 warmups, seed 1). Versus baseline `8cc91759f3`, output tok/s gained +26.3% at c=1 and +11.3% at c=32.
+
+## 3. Advanced Usage
+
+### 3.1 Reasoning
+
+Qwen4-35B-A3B thinks by default. The verified cell already passes `--reasoning-parser qwen3`, which splits thinking into `reasoning_content`. Disable thinking per request with `"chat_template_kwargs": {"enable_thinking": false}`, or server-wide with `--default-chat-template-kwargs '{"enable_thinking": false}'`.
+
+<Accordion title="Reasoning Example (Python)">
+
+```python Example
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:30000/v1", api_key="EMPTY")
+resp = client.chat.completions.create(
+    model="Qwen/Qwen4-35B-A3B",
+    messages=[{"role": "user", "content": "What is 15% of 240?"}],
+)
+msg = resp.choices[0].message
+print("Reasoning:", getattr(msg, "reasoning_content", None))
+print("Answer:", msg.content)
+```
+
+</Accordion>
+
+<Accordion title="Example Output">
+
+```text Output
+Pending update...
+```
+
+</Accordion>
+
+### 3.2 Tool Calling
+
+Add `--tool-call-parser qwen3_coder` (toggle **Tool Call Parser** in the Playground) to surface structured tool calls via `message.tool_calls`. The verified cell does not set it.
+
+<Accordion title="Tool Calling Example (Python)">
+
+```python Example
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:30000/v1", api_key="EMPTY")
+
+tools = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "Get the current weather for a location",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "location": {"type": "string", "description": "The city name"},
+                },
+                "required": ["location"],
+            },
+        },
+    }
+]
+
+resp = client.chat.completions.create(
+    model="Qwen/Qwen4-35B-A3B",
+    messages=[{"role": "user", "content": "What's the weather in Beijing?"}],
+    tools=tools,
+)
+msg = resp.choices[0].message
+print("Reasoning:", getattr(msg, "reasoning_content", None))
+print("Content:", repr(msg.content))
+print("Tool calls:", [
+    (tc.function.name, tc.function.arguments)
+    for tc in (msg.tool_calls or [])
+])
+```
+
+</Accordion>
+
+<Accordion title="Example Output">
+
+```text Output
+Pending update...
+```
+
+</Accordion>

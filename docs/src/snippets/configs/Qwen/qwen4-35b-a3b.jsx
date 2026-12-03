@@ -89,7 +89,7 @@ sgl-eval run gpqa_diamond \\
   // registry — build from the day-0 Dockerfile, or check that branch out into
   // the base image's /sgl-workspace/sglang.
   dockerImages: {
-    mi355x: "qwen4-35b-a3b-sglang:v0.5.23-rocm10-mi35x-f1db33c066",
+    mi355x: "qwen4-35b-a3b-sglang:v0.5.23-rocm10-mi35x-bbd30708bf",
   },
 
   github: {

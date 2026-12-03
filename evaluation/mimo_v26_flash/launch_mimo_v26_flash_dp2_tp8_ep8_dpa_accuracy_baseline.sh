@@ -25,7 +25,18 @@ if [[ -n "${AITER_ROOT:-}" ]]; then
 fi
 export PYTHONPATH="${SGLANG_ROOT}/python${PYTHONPATH:+:${PYTHONPATH}}"
 
-export SGLANG_MXFP4_TO_FP8_128BLOCK=1
+MOE_A2A_BACKEND="${MOE_A2A_BACKEND:-mori}"
+case "${MOE_A2A_BACKEND}" in
+  mori) export SGLANG_MXFP4_TO_FP8_128BLOCK=1 ;;
+  megamoe)
+    # Keep the prefill baseline's converted FP8 weights unless native MXFP4 is requested.
+    export SGLANG_MXFP4_TO_FP8_128BLOCK="${SGLANG_MXFP4_TO_FP8_128BLOCK:-1}"
+    export MORI_SHMEM_HEAP_SIZE="${MORI_SHMEM_HEAP_SIZE:-8G}"
+    export SGLANG_AMD_FLYDSL_MEGA_MOE_MTPR="${SGLANG_AMD_FLYDSL_MEGA_MOE_MTPR:-4096}"
+    export SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR="${SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR:-256}"
+    ;;
+  *) echo "MOE_A2A_BACKEND must be mori or megamoe" >&2; exit 2 ;;
+esac
 export SGLANG_INT4_WEIGHT=0
 # MiMo's encoder otherwise defaults to a CUDA-only attention implementation.
 export MM_ATTENTION_BACKEND=aiter_attn
@@ -138,21 +149,6 @@ export SGLANG_AITER_MIMO_FRESH_BF16_ASM=0
 export SGLANG_AITER_MIMO_FRESH_BF16_ASM_VARLEN=0
 export SGLANG_AITER_MIMO_FRESH_BF16_SWA_VARLEN=0
 
-# Default the PyHIP FP8 MoE receive-row bound to the configured global prefill chunk.
-export AITER_FMOE_FP8_BLOCKSCALE_FLYDSL="${AITER_FMOE_FP8_BLOCKSCALE_FLYDSL:-1}"
-export SGLANG_MORI_MOE_MAX_INPUT_TOKENS="${SGLANG_MORI_MOE_MAX_INPUT_TOKENS:-${CHUNKED_PREFILL_SIZE}}"
-
-# AUTO loads the bundled gfx942 EP8 prefill tuning rules. Use MANUAL for a baseline.
-export MORI_EP_LAUNCH_CONFIG_MODE="${MORI_EP_LAUNCH_CONFIG_MODE:-AUTO}"
-export MORI_EP_TUNING_CONFIG="${MORI_EP_TUNING_CONFIG:-${SCRIPT_DIR}/gfx942_mimo_v26_flash_ep8_mori_a2a_prefill.json}"
-if [[ "${MORI_EP_LAUNCH_CONFIG_MODE}" == "AUTO" && ! -r "${MORI_EP_TUNING_CONFIG}" ]]; then
-  echo "MORI tuning config is not readable: ${MORI_EP_TUNING_CONFIG}" >&2
-  exit 2
-fi
-export MORI_SHMEM_MODE="${MORI_SHMEM_MODE:-ISOLATION}"
-export MORI_ENABLE_SDMA="${MORI_ENABLE_SDMA:-0}"
-export SGLANG_MORI_DISPATCH_DTYPE="${SGLANG_MORI_DISPATCH_DTYPE:-fp8}"
-export SGLANG_MORI_COMBINE_DTYPE="${SGLANG_MORI_COMBINE_DTYPE:-bf16}"
 export WATCHDOG_TIMEOUT="${WATCHDOG_TIMEOUT:-1200}"
 
 # DP2 divides the global chunk and request limit between two workers.
@@ -164,29 +160,47 @@ decode_tokens_per_request=1
 if [[ "${ENABLE_DFLASH}" == "1" ]]; then
   decode_tokens_per_request=${DFLASH_BLOCK_SIZE}
 fi
-verify_token_bound=$((MAX_RUNNING_REQUESTS * decode_tokens_per_request))
-if [[ -n "${CUDA_GRAPH_BS_DECODE}" ]]; then
-  read -r -a graph_sizes <<< "${CUDA_GRAPH_BS_DECODE}"
-  for graph_bs in "${graph_sizes[@]}"; do
-    if ! [[ "${graph_bs}" =~ ^[1-9][0-9]*$ ]]; then
-      echo "CUDA_GRAPH_BS_DECODE must contain positive integers" >&2
-      exit 2
-    fi
-    if (( graph_bs * decode_tokens_per_request > verify_token_bound )); then
-      verify_token_bound=$((graph_bs * decode_tokens_per_request))
-    fi
-  done
-fi
-mori_capacity_default=${effective_prefill_chunk}
-if (( verify_token_bound > mori_capacity_default )); then
-  mori_capacity_default=${verify_token_bound}
-fi
-export SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK="${SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK:-${mori_capacity_default}}"
-if ! [[ "${SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK}" =~ ^[1-9][0-9]*$ ]] ||
-   (( SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK < effective_prefill_chunk ||
-      SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK < verify_token_bound )); then
-  echo "MORI dispatch capacity must cover effective prefill chunk ${effective_prefill_chunk} and conservative verify bound ${verify_token_bound}" >&2
-  exit 2
+if [[ "${MOE_A2A_BACKEND}" == "mori" ]]; then
+  # Default the PyHIP FP8 MoE receive-row bound to the configured global prefill chunk.
+  export AITER_FMOE_FP8_BLOCKSCALE_FLYDSL="${AITER_FMOE_FP8_BLOCKSCALE_FLYDSL:-1}"
+  export SGLANG_MORI_MOE_MAX_INPUT_TOKENS="${SGLANG_MORI_MOE_MAX_INPUT_TOKENS:-${CHUNKED_PREFILL_SIZE}}"
+
+  # AUTO loads the bundled gfx942 EP8 prefill tuning rules. Use MANUAL for a baseline.
+  export MORI_EP_LAUNCH_CONFIG_MODE="${MORI_EP_LAUNCH_CONFIG_MODE:-AUTO}"
+  export MORI_EP_TUNING_CONFIG="${MORI_EP_TUNING_CONFIG:-${SCRIPT_DIR}/gfx942_mimo_v26_flash_ep8_mori_a2a_prefill.json}"
+  if [[ "${MORI_EP_LAUNCH_CONFIG_MODE}" == "AUTO" && ! -r "${MORI_EP_TUNING_CONFIG}" ]]; then
+    echo "MORI tuning config is not readable: ${MORI_EP_TUNING_CONFIG}" >&2
+    exit 2
+  fi
+  export MORI_SHMEM_MODE="${MORI_SHMEM_MODE:-ISOLATION}"
+  export MORI_ENABLE_SDMA="${MORI_ENABLE_SDMA:-0}"
+  export SGLANG_MORI_DISPATCH_DTYPE="${SGLANG_MORI_DISPATCH_DTYPE:-fp8}"
+  export SGLANG_MORI_COMBINE_DTYPE="${SGLANG_MORI_COMBINE_DTYPE:-bf16}"
+
+  verify_token_bound=$((MAX_RUNNING_REQUESTS * decode_tokens_per_request))
+  if [[ -n "${CUDA_GRAPH_BS_DECODE}" ]]; then
+    read -r -a graph_sizes <<< "${CUDA_GRAPH_BS_DECODE}"
+    for graph_bs in "${graph_sizes[@]}"; do
+      if ! [[ "${graph_bs}" =~ ^[1-9][0-9]*$ ]]; then
+        echo "CUDA_GRAPH_BS_DECODE must contain positive integers" >&2
+        exit 2
+      fi
+      if (( graph_bs * decode_tokens_per_request > verify_token_bound )); then
+        verify_token_bound=$((graph_bs * decode_tokens_per_request))
+      fi
+    done
+  fi
+  mori_capacity_default=${effective_prefill_chunk}
+  if (( verify_token_bound > mori_capacity_default )); then
+    mori_capacity_default=${verify_token_bound}
+  fi
+  export SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK="${SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK:-${mori_capacity_default}}"
+  if ! [[ "${SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK}" =~ ^[1-9][0-9]*$ ]] ||
+     (( SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK < effective_prefill_chunk ||
+        SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK < verify_token_bound )); then
+    echo "MORI dispatch capacity must cover effective prefill chunk ${effective_prefill_chunk} and conservative verify bound ${verify_token_bound}" >&2
+    exit 2
+  fi
 fi
 
 performance_args=()
@@ -225,14 +239,22 @@ export RUN_ID="${RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
 export LOG_DIR="${LOG_DIR:-${SGLANG_ROOT}/evaluation/logs/mimo_v26_flash_dp2_attn_tp4_ep8_${RUN_ID}}"
 export LOG_FILE="${LOG_FILE:-server_dp2_attn_tp4_ep8_dflash.log}"
 
-echo "MiMo-V2.6: static FP8 blockscale MoE weights converted from MXFP4 at load time"
+if [[ "${SGLANG_MXFP4_TO_FP8_128BLOCK}" == "1" ]]; then
+  echo "MiMo-V2.6: static FP8 blockscale MoE weights converted from MXFP4 at load time"
+else
+  echo "MiMo-V2.6: native MXFP4 MoE weights"
+fi
 echo "Attention: full target=${SGLANG_AITER_PA_DECODE_IMPL}; SWA target=${SGLANG_AITER_TARGET_VERIFY_SWA_IMPL}"
 echo "Optimizations: FlyPA prefill=${SGLANG_FLYPA_MIMO_PREFILL}; fused bounds checks=${SGLANG_FUSED_ASYNC_OOB_CHECKS}"
 
-echo "Configuration: global-tp=8, attention-tp=4, dp=2, ep=8, moe-a2a=mori, max-running=${MAX_RUNNING_REQUESTS}, requested-max-running-per-dp=${requested_max_running_per_dp}, page=64, chunked-prefill=${CHUNKED_PREFILL_SIZE}, effective-prefill-per-dp=${effective_prefill_chunk}, partitions=${SGLANG_FLYDSL_PA_NUM_PARTITIONS}, mem=${MEM_FRACTION_STATIC}, swa=${SWA_FULL_TOKENS_RATIO}, kv-cache-dtype=${KV_CACHE_DTYPE}, quick-ar=${ROCM_QUICK_REDUCE_QUANTIZATION:-unset}, nccl-min-channels=${NCCL_MIN_NCHANNELS}, mixed-router=${SGLANG_MIMO_MIXED_ROUTER}, fused-rms-moe=${SGLANG_MIMO_FUSED_RMS_MOE_QUANT}, fused-rms-qkv=${SGLANG_MIMO_FUSED_RMS_QKV_QUANT}, speculative=${speculative_status}, aiter-ar-fusion=0, decode-graph=${CUDA_GRAPH_BACKEND_DECODE}, decode-graph-bs=${CUDA_GRAPH_BS_DECODE:-default}, reasoning-parser=${REASONING_PARSER}, tbo=0, overlap=enabled"
-echo "MORI: launch-config=${MORI_EP_LAUNCH_CONFIG_MODE}, dispatch=${SGLANG_MORI_DISPATCH_DTYPE}, combine=${SGLANG_MORI_COMBINE_DTYPE}, capacity-per-rank=${SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK}, shmem=${MORI_SHMEM_MODE}, sdma=${MORI_ENABLE_SDMA}"
+echo "Configuration: global-tp=8, attention-tp=4, dp=2, ep=8, moe-a2a=${MOE_A2A_BACKEND}, max-running=${MAX_RUNNING_REQUESTS}, requested-max-running-per-dp=${requested_max_running_per_dp}, page=64, chunked-prefill=${CHUNKED_PREFILL_SIZE}, effective-prefill-per-dp=${effective_prefill_chunk}, partitions=${SGLANG_FLYDSL_PA_NUM_PARTITIONS}, mem=${MEM_FRACTION_STATIC}, swa=${SWA_FULL_TOKENS_RATIO}, kv-cache-dtype=${KV_CACHE_DTYPE}, quick-ar=${ROCM_QUICK_REDUCE_QUANTIZATION:-unset}, nccl-min-channels=${NCCL_MIN_NCHANNELS}, mixed-router=${SGLANG_MIMO_MIXED_ROUTER}, fused-rms-moe=${SGLANG_MIMO_FUSED_RMS_MOE_QUANT}, fused-rms-qkv=${SGLANG_MIMO_FUSED_RMS_QKV_QUANT}, speculative=${speculative_status}, aiter-ar-fusion=0, decode-graph=${CUDA_GRAPH_BACKEND_DECODE}, decode-graph-bs=${CUDA_GRAPH_BS_DECODE:-default}, reasoning-parser=${REASONING_PARSER}, tbo=0, overlap=enabled"
+if [[ "${MOE_A2A_BACKEND}" == "megamoe" ]]; then
+  echo "MegaMoE: large_M=${SGLANG_AMD_FLYDSL_MEGA_MOE_MTPR}, small_M=${SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR}"
+else
+  echo "MORI: launch-config=${MORI_EP_LAUNCH_CONFIG_MODE}, dispatch=${SGLANG_MORI_DISPATCH_DTYPE}, combine=${SGLANG_MORI_COMBINE_DTYPE}, capacity-per-rank=${SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK}, shmem=${MORI_SHMEM_MODE}, sdma=${MORI_ENABLE_SDMA}"
+fi
 echo "EP8 prefill: pyhip-fp8-gemm=${SGLANG_USE_PYHIP_FP8_BLOCKSCALE_GEMM}, swa-sp=${SGLANG_ENABLE_MIMO_SWA_SP}"
-if [[ "${MORI_EP_LAUNCH_CONFIG_MODE}" == "AUTO" ]]; then
+if [[ "${MOE_A2A_BACKEND}" == "mori" && "${MORI_EP_LAUNCH_CONFIG_MODE:-}" == "AUTO" ]]; then
   echo "MORI tuning config: ${MORI_EP_TUNING_CONFIG}"
 fi
 echo "Performance mode: ${PERFORMANCE_MODE} (1=fake routing; 0=real routing; both use ordinary serving)"
@@ -293,7 +315,7 @@ server_cmd=("${PYTHON_BIN}" -u -m sglang.launch_server \
   --dp-size 2 \
   --ep-size 8 \
   --enable-dp-attention \
-  --moe-a2a-backend mori \
+  --moe-a2a-backend "${MOE_A2A_BACKEND}" \
   --deepep-mode normal \
   "${performance_args[@]}" \
   "${prefill_delayer_args[@]}" \

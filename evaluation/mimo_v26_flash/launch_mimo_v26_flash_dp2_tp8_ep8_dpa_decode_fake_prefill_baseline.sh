@@ -157,42 +157,55 @@ export SGLANG_AITER_MIMO_FRESH_BF16_SWA_VARLEN=0
 export SGLANG_SIMULATE_ACC_LEN=3.5
 export SGLANG_SIMULATE_ACC_METHOD=match-expected
 
-export MORI_MODE="${MORI_MODE:-normal}"
-export MORI_SHMEM_MODE="${MORI_SHMEM_MODE:-ISOLATION}"
-export MORI_ENABLE_SDMA="${MORI_ENABLE_SDMA:-0}"
-export SGLANG_MORI_DISPATCH_DTYPE="${SGLANG_MORI_DISPATCH_DTYPE:-fp8}"
-export SGLANG_MORI_COMBINE_DTYPE="${SGLANG_MORI_COMBINE_DTYPE:-bf16}"
-# Official MORI full sweeps: H4096/topk8, FP8 dispatch and BF16 combine.
-# Single-DP BS: 12,24,40,96,152,208,240,256,260,272,288,300 (tokens/rank=2*BS).
-# Other kernels/dtypes retain MANUAL; the bundled JSON covers normal + SDMA=0.
-mori_launch_config_default=MANUAL
-if [[ "${MORI_MODE}" == "normal" && "${MORI_ENABLE_SDMA}" == "0" &&
-      "${SGLANG_MORI_DISPATCH_DTYPE}" == "fp8" && "${SGLANG_MORI_COMBINE_DTYPE}" == "bf16" ]]; then
-  mori_launch_config_default=AUTO
-fi
-export MORI_EP_LAUNCH_CONFIG_MODE="${MORI_EP_LAUNCH_CONFIG_MODE:-${mori_launch_config_default}}"
-export MORI_EP_TUNING_CONFIG="${MORI_EP_TUNING_CONFIG:-${SCRIPT_DIR}/gfx942_mimo_v26_flash_ep8_mori_a2a_decode.json}"
-unset MORI_DISABLE_P2P
-case "${MORI_MODE}" in
-  normal|low_latency|auto) ;;
-  *) echo "MORI_MODE must be normal, low_latency, or auto" >&2; exit 2 ;;
-esac
-case "${MORI_EP_LAUNCH_CONFIG_MODE}" in
-  MANUAL) ;;
-  AUTO)
-    if [[ "${mori_launch_config_default}" != "AUTO" ]]; then
-      echo "Bundled MORI AUTO config requires normal, SDMA=0, FP8 dispatch and BF16 combine; use MANUAL for other configurations" >&2
-      exit 2
-    fi
-    if [[ ! -r "${MORI_EP_TUNING_CONFIG}" ]]; then
-      echo "MORI tuning config is not readable: ${MORI_EP_TUNING_CONFIG}" >&2
-      exit 2
-    fi
-    ;;
-  *) echo "MORI_EP_LAUNCH_CONFIG_MODE must be MANUAL or AUTO" >&2; exit 2 ;;
-esac
-if [[ "${MORI_ENABLE_SDMA}" != "0" && "${MORI_ENABLE_SDMA}" != "1" ]]; then
-  echo "MORI_ENABLE_SDMA must be 0 or 1" >&2
+MOE_A2A_BACKEND="${MOE_A2A_BACKEND:-mori}"
+a2a_args=(--moe-a2a-backend "${MOE_A2A_BACKEND}")
+if [[ "${MOE_A2A_BACKEND}" == "megamoe" ]]; then
+  export MORI_SHMEM_HEAP_SIZE="${MORI_SHMEM_HEAP_SIZE:-8G}"
+  # At the default request limit TP4 scatters 257 DFlash8 requests per DP.
+  export SGLANG_AMD_FLYDSL_MEGA_MOE_MTPR="${SGLANG_AMD_FLYDSL_MEGA_MOE_MTPR:-1024}"
+  export SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR="${SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR:-1024}"
+elif [[ "${MOE_A2A_BACKEND}" == "mori" ]]; then
+  export MORI_MODE="${MORI_MODE:-normal}"
+  export MORI_SHMEM_MODE="${MORI_SHMEM_MODE:-ISOLATION}"
+  export MORI_ENABLE_SDMA="${MORI_ENABLE_SDMA:-0}"
+  export SGLANG_MORI_DISPATCH_DTYPE="${SGLANG_MORI_DISPATCH_DTYPE:-fp8}"
+  export SGLANG_MORI_COMBINE_DTYPE="${SGLANG_MORI_COMBINE_DTYPE:-bf16}"
+  # Official MORI full sweeps: H4096/topk8, FP8 dispatch and BF16 combine.
+  # Single-DP BS: 12,24,40,96,152,208,240,256,260,272,288,300 (tokens/rank=2*BS).
+  # Other kernels/dtypes retain MANUAL; the bundled JSON covers normal + SDMA=0.
+  mori_launch_config_default=MANUAL
+  if [[ "${MORI_MODE}" == "normal" && "${MORI_ENABLE_SDMA}" == "0" &&
+        "${SGLANG_MORI_DISPATCH_DTYPE}" == "fp8" && "${SGLANG_MORI_COMBINE_DTYPE}" == "bf16" ]]; then
+    mori_launch_config_default=AUTO
+  fi
+  export MORI_EP_LAUNCH_CONFIG_MODE="${MORI_EP_LAUNCH_CONFIG_MODE:-${mori_launch_config_default}}"
+  export MORI_EP_TUNING_CONFIG="${MORI_EP_TUNING_CONFIG:-${SCRIPT_DIR}/gfx942_mimo_v26_flash_ep8_mori_a2a_decode.json}"
+  unset MORI_DISABLE_P2P
+  case "${MORI_MODE}" in
+    normal|low_latency|auto) ;;
+    *) echo "MORI_MODE must be normal, low_latency, or auto" >&2; exit 2 ;;
+  esac
+  case "${MORI_EP_LAUNCH_CONFIG_MODE}" in
+    MANUAL) ;;
+    AUTO)
+      if [[ "${mori_launch_config_default}" != "AUTO" ]]; then
+        echo "Bundled MORI AUTO config requires normal, SDMA=0, FP8 dispatch and BF16 combine; use MANUAL for other configurations" >&2
+        exit 2
+      fi
+      if [[ ! -r "${MORI_EP_TUNING_CONFIG}" ]]; then
+        echo "MORI tuning config is not readable: ${MORI_EP_TUNING_CONFIG}" >&2
+        exit 2
+      fi
+      ;;
+    *) echo "MORI_EP_LAUNCH_CONFIG_MODE must be MANUAL or AUTO" >&2; exit 2 ;;
+  esac
+  if [[ "${MORI_ENABLE_SDMA}" != "0" && "${MORI_ENABLE_SDMA}" != "1" ]]; then
+    echo "MORI_ENABLE_SDMA must be 0 or 1" >&2
+    exit 2
+  fi
+  a2a_args+=(--deepep-mode "${MORI_MODE}")
+else
+  echo "MOE_A2A_BACKEND must be mori or megamoe" >&2
   exit 2
 fi
 
@@ -236,12 +249,14 @@ fi
 # before MORI. The graph runner clamps buckets to the per-DP request pool,
 # rounded up to TP4. Bound that padding too: default ceil(257/4)*8 = 520 rows/rank.
 # Pure PD decode skips prefill, so chunk size is not a dispatch-capacity floor.
-mori_dispatch_required=$(( ((max_running_per_dp + 3) / 4) * DFLASH_BLOCK_SIZE ))
-export SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK="${SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK:-${mori_dispatch_required}}"
-if ! [[ "${SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK}" =~ ^[1-9][0-9]*$ ]] ||
-   (( SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK < mori_dispatch_required )); then
-  echo "MORI dispatch capacity must be at least ${mori_dispatch_required} for DP2/TP4 padded DFlash verify" >&2
-  exit 2
+if [[ "${MOE_A2A_BACKEND}" == "mori" ]]; then
+  mori_dispatch_required=$(( ((max_running_per_dp + 3) / 4) * DFLASH_BLOCK_SIZE ))
+  export SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK="${SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK:-${mori_dispatch_required}}"
+  if ! [[ "${SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK}" =~ ^[1-9][0-9]*$ ]] ||
+     (( SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK < mori_dispatch_required )); then
+    echo "MORI dispatch capacity must be at least ${mori_dispatch_required} for DP2/TP4 padded DFlash verify" >&2
+    exit 2
+  fi
 fi
 # This env is per worker and is not divided by DP2 in the allocator.
 export SGLANG_DISAGGREGATION_NUM_PRE_ALLOCATE_REQS="${SGLANG_DISAGGREGATION_NUM_PRE_ALLOCATE_REQS:-$((MAX_RUNNING_REQUESTS / 2))}"
@@ -315,7 +330,11 @@ echo "DFlash embedding: mask-cache=${SGLANG_ENABLE_DFLASH_CACHE_MASK_EMBEDDING} 
 echo "Optimizations: FlyPA prefill=${SGLANG_FLYPA_MIMO_PREFILL}; compact draft table=${SGLANG_DFLASH_FUSED_COMPACT_KV}; draft-len-bound=${SGLANG_ENABLE_DFLASH_DRAFT_LEN_BOUND}; cpu-staging=${SGLANG_DFLASH_FAST_CPU_STAGING}; fused bounds checks=${SGLANG_FUSED_ASYNC_OOB_CHECKS}; fused-rms-moe=${SGLANG_MIMO_FUSED_RMS_MOE_QUANT}; fused-rms-qkv=${SGLANG_MIMO_FUSED_RMS_QKV_QUANT}; fused-router=${SGLANG_MIMO_FUSED_STABLE_ROUTER_WEIGHTS}"
 echo "Simulated acceptance: expected bonus-inclusive length=${SGLANG_SIMULATE_ACC_LEN}, method=${SGLANG_SIMULATE_ACC_METHOD} (throughput only)"
 echo "Fake prefill: disaggregation-mode=decode, transfer-backend=fake"
-echo "MORI: mode=${MORI_MODE}, sdma=${MORI_ENABLE_SDMA}, launch-config=${MORI_EP_LAUNCH_CONFIG_MODE}, tuning-config=${MORI_EP_TUNING_CONFIG:-unset} (AUTO only), dispatch=${SGLANG_MORI_DISPATCH_DTYPE}, combine=${SGLANG_MORI_COMBINE_DTYPE}, capacity/rank=${SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK}"
+if [[ "${MOE_A2A_BACKEND}" == "megamoe" ]]; then
+  echo "MegaMoE: large_M=${SGLANG_AMD_FLYDSL_MEGA_MOE_MTPR}, small_M=${SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR}"
+else
+  echo "MORI: mode=${MORI_MODE}, sdma=${MORI_ENABLE_SDMA}, launch-config=${MORI_EP_LAUNCH_CONFIG_MODE}, tuning-config=${MORI_EP_TUNING_CONFIG:-unset} (AUTO only), dispatch=${SGLANG_MORI_DISPATCH_DTYPE}, combine=${SGLANG_MORI_COMBINE_DTYPE}, capacity/rank=${SGLANG_MORI_NUM_MAX_DISPATCH_TOKENS_PER_RANK}"
+fi
 echo "Expert routing: fake (throughput only)"
 echo "Decode: preallocate-reqs=${SGLANG_DISAGGREGATION_NUM_PRE_ALLOCATE_REQS}, log-interval=${DECODE_LOG_INTERVAL}, watchdog=${WATCHDOG_TIMEOUT}, max-total-tokens=${MAX_TOTAL_TOKENS:-auto}"
 echo "Quick Reduce: disabled; mixed-router=${SGLANG_MIMO_MIXED_ROUTER}; custom all-reduce=${custom_all_reduce_status}; radix cache=${radix_cache_status}; tbo=${ENABLE_TWO_BATCH_OVERLAP}"
@@ -331,8 +350,7 @@ server_cmd=("${PYTHON_BIN}" -u -m sglang.launch_server \
   --ep-size 8 \
   --enable-dp-attention \
   --enable-dp-lm-head \
-  --moe-a2a-backend mori \
-  --deepep-mode "${MORI_MODE}" \
+  "${a2a_args[@]}" \
   --ep-dispatch-algorithm fake \
   --moe-dense-tp-size 1 \
   --moe-runner-backend aiter \

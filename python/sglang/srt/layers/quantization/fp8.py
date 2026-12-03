@@ -85,6 +85,7 @@ from sglang.srt.utils import (
     get_bool_env_var,
     is_cpu,
     is_cuda,
+    is_gfx942_supported,
     is_gfx95_supported,
     is_hip,
     is_musa,
@@ -293,6 +294,7 @@ class Fp8Config(QuantizationConfig):
             if (
                 self.is_fp4_experts
                 and get_moe_runner_backend().is_aiter()
+                and not fp8_method.use_gfx942_megamoe
                 and not envs.SGLANG_MXFP4_TO_FP8_128BLOCK.get()
             ):
                 from sglang.srt.layers.quantization.mxfp4_aiter_a8w4_moe import (
@@ -883,6 +885,9 @@ class Fp8MoEMethod(FusedMoEMethodBase):
         self.use_mxfp8 = getattr(self.quant_config, "use_mxfp8", False)
         self.block_quant = (
             self.use_mxfp8 or self.quant_config.weight_block_size is not None
+        )
+        self.use_gfx942_megamoe = (
+            get_moe_a2a_backend().is_megamoe() and is_gfx942_supported()
         )
         self.is_fp4_expert = self.quant_config.is_fp4_experts
         # Snapshot the load-time choice: runtime dispatch changes after conversion,
@@ -1726,9 +1731,21 @@ class Fp8MoEMethod(FusedMoEMethodBase):
         )
 
     def process_weights_after_loading(self, layer: Module) -> None:
-        if _is_hip and _use_hip_int4:
-            self.process_weights_hip_int4(layer)
+        if self.use_gfx942_megamoe:
+            if getattr(layer, "_mega_moe_weights_built", False):
+                return
+            if not _use_aiter or _use_hip_int4 or not self.block_quant:
+                raise ValueError(
+                    "gfx942 MegaMoE requires AITER with MXFP4 or block-FP8 experts "
+                    "and SGLANG_INT4_WEIGHT=0"
+                )
+            from sglang.srt.layers.moe.mega_moe_flydsl import build_gfx942_weights
 
+            if self.convert_mxfp4_to_fp8 or not self.is_fp4_expert:
+                self.process_weights_after_loading_block_quant(layer)
+            build_gfx942_weights(layer)
+        elif _is_hip and _use_hip_int4:
+            self.process_weights_hip_int4(layer)
         elif self.block_quant:
             # Block quant doesn't need to process weights after loading
             self.process_weights_after_loading_block_quant(layer)
@@ -1943,7 +1960,7 @@ class Fp8MoEMethod(FusedMoEMethodBase):
             elif (
                 _is_hip
                 and (_use_aiter or _use_hip_int4)
-                and get_moe_a2a_backend().supports_aiter()
+                and (self.use_gfx942_megamoe or get_moe_a2a_backend().supports_aiter())
             ):
                 moe_runner_backend = MoeRunnerBackend.AITER
             else:
@@ -2000,6 +2017,9 @@ class Fp8MoEMethod(FusedMoEMethodBase):
     ) -> CombineInput:
 
         from sglang.srt.layers.moe.token_dispatcher import StandardCombineInput
+
+        if self.use_gfx942_megamoe:
+            raise RuntimeError("gfx942 MegaMoE weights require the model's MegaMoE forward")
 
         x = dispatch_output.hidden_states
         moe_runner_config = self.moe_runner_config

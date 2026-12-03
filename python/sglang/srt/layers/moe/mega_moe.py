@@ -99,7 +99,7 @@ def should_use_mega_moe(moe: DeepseekV2MoE, hidden_states: torch.Tensor) -> bool
         return False
     if not getattr(moe.experts, "_mega_moe_weights_built", False):
         return False
-    if get_is_capture_mode():
+    if hasattr(moe.experts, "_gfx942_mega_moe") or get_is_capture_mode():
         return True
 
     global_num_tokens = get_dp_global_num_tokens()
@@ -120,7 +120,8 @@ def forward_mega_moe(
     num_tokens = hidden_states.shape[0]
 
     sbo_overlap_flag = (
-        moe.alt_stream is not None
+        not hasattr(moe.experts, "_gfx942_mega_moe")
+        and moe.alt_stream is not None
         and moe.num_fused_shared_experts == 0
         and num_tokens > 0
         and get_is_capture_mode()
@@ -155,8 +156,6 @@ def _run_mega_routed(
     input_ids_global: Optional[torch.Tensor],
     num_tokens: int,
 ) -> torch.Tensor:
-    import deep_gemm
-
     from sglang.srt.distributed.parallel_state import get_moe_ep_group
 
     hidden_size = moe.config.hidden_size
@@ -182,6 +181,18 @@ def _run_mega_routed(
     else:
         topk_ids = None
         topk_weights = None
+
+    if hasattr(moe.experts, "_gfx942_mega_moe"):
+        from sglang.srt.layers.moe.mega_moe_flydsl import run_gfx942_mega_moe
+
+        y = run_gfx942_mega_moe(
+            moe.experts, hidden_states, topk_ids, topk_weights, forward_batch
+        )
+        if not moe.experts.should_fuse_routed_scaling_factor_in_topk:
+            y.mul_(moe.routed_scaling_factor)
+        return y
+
+    import deep_gemm
 
     ep_group = get_moe_ep_group().device_group
     num_experts = moe.experts.num_experts

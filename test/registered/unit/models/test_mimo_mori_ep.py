@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from sglang.srt.layers.moe import topk
+from sglang.srt.layers.moe.utils import MoeA2ABackend
 from sglang.srt.layers.moe.token_dispatcher import moriep
 from sglang.srt.models import mimo_v2
 from sglang.test.ci.ci_register import register_cpu_ci
@@ -42,13 +43,9 @@ def test_mori_counts_only_for_configured_or_active_recorder(
     assert moriep._should_record_expert_distribution() is expected
 
 
-def test_mori_moe_selects_a2a_forward(monkeypatch):
-    backend = SimpleNamespace(
-        is_deepep=lambda: False,
-        is_mooncake=lambda: False,
-        is_mori=lambda: True,
-        is_ascend_fuseep=lambda: False,
-    )
+@pytest.mark.parametrize("backend", [MoeA2ABackend.MORI, MoeA2ABackend.MEGAMOE])
+def test_mimo_ep_moe_selects_a2a_forward(monkeypatch, backend):
+    monkeypatch.setattr(mimo_v2, "is_gfx942_supported", lambda: True)
     monkeypatch.setattr(mimo_v2, "get_moe_a2a_backend", lambda: backend)
     monkeypatch.setattr(mimo_v2, "get_tensor_model_parallel_world_size", lambda: 8)
     monkeypatch.setattr(mimo_v2, "get_moe_expert_parallel_world_size", lambda: 8)

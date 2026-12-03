@@ -159,7 +159,7 @@ def _mimo_ep_sp_supported() -> bool:
         and get_attention_tp_size() == 4
         and enable_moe_dense_fully_dp()
         and not args.enable_two_batch_overlap
-        and get_moe_a2a_backend().is_mori()
+        and (get_moe_a2a_backend().is_mori() or get_moe_a2a_backend().is_megamoe())
         and args.attention_backend == "aiter"
         and envs.SGLANG_AITER_KV_CACHE_LAYOUT.get().lower() == "vectorized_5d"
         and args.page_size == 64
@@ -561,13 +561,16 @@ class MiMoV2MoE(nn.Module):
             stable_noaux_sigmoid_weights=True,
         )
 
-        # todo : implement tbo forward needed
-        if (
-            get_moe_a2a_backend().is_deepep()
-            or get_moe_a2a_backend().is_mooncake()
-            or get_moe_a2a_backend().is_mori()
-            or get_moe_a2a_backend().is_ascend_fuseep()
-        ):
+        backend = get_moe_a2a_backend()
+        self._use_gfx942_megamoe = backend.is_megamoe() and is_gfx942_supported()
+        self._enable_a2a_moe = (
+            self._use_gfx942_megamoe
+            or backend.is_deepep()
+            or backend.is_mooncake()
+            or backend.is_mori()
+            or backend.is_ascend_fuseep()
+        )
+        if self._enable_a2a_moe:
             # TODO: we will support tp < ep in the future
             self.ep_size = get_moe_expert_parallel_world_size()
             self.num_experts = (
@@ -583,12 +586,6 @@ class MiMoV2MoE(nn.Module):
                 else None
             )
 
-        self._enable_a2a_moe = (
-            get_moe_a2a_backend().is_deepep()
-            or get_moe_a2a_backend().is_mooncake()
-            or get_moe_a2a_backend().is_mori()
-            or get_moe_a2a_backend().is_ascend_fuseep()
-        )
         self._sp_tp_moe = _mimo_sp_attn_enabled()
         self._pyhip_moe: Optional[bool] = None
         if self._sp_tp_moe and not getattr(
@@ -741,6 +738,17 @@ class MiMoV2MoE(nn.Module):
             )
         else:
             topk_output = self.topk.empty_topk_output(hidden_states.device)
+
+        if self._use_gfx942_megamoe:
+            from sglang.srt.layers.moe.mega_moe_flydsl import run_gfx942_mega_moe
+
+            return run_gfx942_mega_moe(
+                self.experts,
+                hidden_states,
+                topk_output.topk_ids,
+                topk_output.topk_weights,
+                forward_batch,
+            )
 
         final_hidden_states = self.experts(
             hidden_states=hidden_states, topk_output=topk_output

@@ -171,6 +171,18 @@ PERFORMANCE_MODE=1 \
 `PERFORMANCE_MODE=1` enables fake expert routing. The server uses ordinary
 serving, and the client requests one output token to measure prefill performance.
 
+For gfx942 MegaMoE, use an AITER checkout containing ROCm/aiter PR 8530 with
+FlyDSL 0.5.3. Set `AITER_ROOT` to that checkout when using local sources.
+The following command serves real requests with the checkpoint's native MXFP4
+experts. Set `SGLANG_MXFP4_TO_FP8_128BLOCK=1` for converted block-FP8 experts.
+The launcher sizes the large-M path for 4096 rows per EP rank after the
+two DP groups and their TP4 attention shards split the global chunk.
+
+```bash
+MOE_A2A_BACKEND=megamoe PERFORMANCE_MODE=0 SGLANG_MXFP4_TO_FP8_128BLOCK=0 \
+  ./launch_mimo_v26_flash_dp2_tp8_ep8_dpa_accuracy_baseline.sh
+```
+
 `SGLANG_MIMO_FUSED_RMS_QKV_QUANT=1` is the default: fused QKV RMSNorm/FP8
 quantization packs activations and FP32 scales into one attention-TP all-gather.
 Set it to `0` for the BF16 all-gather baseline. This requires the matching AITER
@@ -254,6 +266,10 @@ Start this launcher in place of EP1 for native A8W4 and MoRI all-to-all. On ROCm
 cd /sgl-workspace/sglang/evaluation/mimo_v26_flash
 ./launch_mimo_v26_flash_dp2_tp8_ep8_dpa_decode_fake_prefill_baseline.sh
 ```
+
+Set `MOE_A2A_BACKEND=megamoe` on this launcher for AITER MegaMoE with native
+MXFP4 experts and the small-M decode kernel. The fake KV transfer and simulated
+DFlash acceptance apply to this benchmark as well.
 
 Use `DRY_RUN=1` to inspect the command without starting the server.
 

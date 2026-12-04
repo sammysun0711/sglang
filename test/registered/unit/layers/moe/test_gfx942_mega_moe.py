@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from sglang.srt.layers.moe import mega_moe_flydsl as adapter
+from sglang.srt.managers.scheduler_components.dp_attn import _check_gfx942_megamoe_batch
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.server_args import ServerArgs
 from sglang.test.ci.ci_register import register_cpu_ci
@@ -61,31 +62,51 @@ def test_all_ranks_select_the_same_collective(
         assert call.call_args.kwargs["max_tokens"] == 8
 
 
-def test_capacity_accounts_for_tp_sharding_and_graph_padding(monkeypatch):
-    args = SimpleNamespace(
-        enable_dp_attention=True,
-        dp_size=2,
-        tp_size=8,
-        attn_cp_size=1,
-        enable_two_batch_overlap=False,
-        moe_runner_backend="aiter",
-        chunked_prefill_size=16384,
-        disaggregation_mode="null",
-        max_running_requests=514,
-        speculative_num_draft_tokens=8,
-        speculative_eagle_topk=None,
-    )
+def test_large_and_small_capacities_are_independent(monkeypatch):
     monkeypatch.setenv("SGLANG_USE_AITER", "1")
+    monkeypatch.setenv("SGLANG_AMD_FLYDSL_MEGA_MOE_MTPR", "128")
+    monkeypatch.setenv("SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR", "514")
+    ServerArgs._validate_gfx942_megamoe_capacity(
+        SimpleNamespace(
+            enable_two_batch_overlap=False, attn_cp_size=1, moe_runner_backend="aiter"
+        )
+    )
+
+
+def test_prefill_uses_the_largest_actual_attention_shard(monkeypatch):
     monkeypatch.setenv("SGLANG_AMD_FLYDSL_MEGA_MOE_MTPR", "4096")
-    monkeypatch.setenv("SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR", "520")
-    check = ServerArgs._validate_gfx942_megamoe_capacity
-    check(args)
-    monkeypatch.setenv("SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR", "519")
+    modes = [ForwardMode.IDLE, ForwardMode.EXTEND]
+    _check_gfx942_megamoe_batch([0, 16383], modes, 4, 8)
+    _check_gfx942_megamoe_batch([0, 16384], modes, 4, 8)
+    with pytest.raises(ValueError, match="4097 rows/rank"):
+        _check_gfx942_megamoe_batch([0, 16385], modes, 4, 8)
+
+
+def test_decode_checks_token_rows_including_actual_graph_padding(monkeypatch):
+    monkeypatch.setenv("SGLANG_AMD_FLYDSL_MEGA_MOE_MTPR", "128")
+    monkeypatch.setenv("SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR", "514")
+    modes = [ForwardMode.DECODE, ForwardMode.DECODE]
+    _check_gfx942_megamoe_batch([12, 257], modes, 4, 8)
+    with pytest.raises(ValueError, match="516 rows/rank"):
+        _check_gfx942_megamoe_batch([258, 12], modes, 4, 8)
+    # An explicitly captured 260-request bucket really does dispatch 520 rows/rank.
     with pytest.raises(ValueError, match="520 rows/rank"):
-        check(args)
+        ServerArgs.check_gfx942_megamoe_rows(260 * 8, 4, decode=True)
+
+
+def test_mixed_and_disabled_small_path_check_large_capacity(monkeypatch):
+    monkeypatch.setenv("SGLANG_AMD_FLYDSL_MEGA_MOE_MTPR", "64")
+    monkeypatch.setenv("SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR", "2")
+    _check_gfx942_megamoe_batch(
+        [256, 30], [ForwardMode.EXTEND, ForwardMode.DECODE], 4, 8
+    )
+    with pytest.raises(ValueError, match="66 rows/rank"):
+        _check_gfx942_megamoe_batch(
+            [256, 33], [ForwardMode.EXTEND, ForwardMode.DECODE], 4, 8
+        )
     monkeypatch.setenv("SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR", "0")
-    args.chunked_prefill_size += 1
-    with pytest.raises(ValueError, match="prefill"):
-        check(args)
-    args.disaggregation_mode = "decode"
-    check(args)
+    _check_gfx942_megamoe_batch([32, 0], [ForwardMode.DECODE, ForwardMode.IDLE], 4, 8)
+    with pytest.raises(ValueError, match="66 rows/rank"):
+        _check_gfx942_megamoe_batch(
+            [0, 33], [ForwardMode.IDLE, ForwardMode.DECODE], 4, 8
+        )

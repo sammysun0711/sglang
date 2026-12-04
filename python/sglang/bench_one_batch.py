@@ -509,6 +509,7 @@ def _maybe_prepare_mlp_sync_batch(batch: ScheduleBatch, model_runner):
             require_mlp_tp_gather=require_mlp_tp_gather(model_runner.server_args),
             disable_overlap_schedule=model_runner.server_args.disable_overlap_schedule,
             offload_tags=set(),
+            mega_verify_width=model_runner.server_args.gfx942_megamoe_verify_width(),
         )
 
 

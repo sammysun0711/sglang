@@ -1770,6 +1770,7 @@ class Scheduler(
             model_config=self.model_config,
             enable_overlap=self.enable_overlap,
             spec_algorithm=self.spec_algorithm,
+            mega_verify_width=self.server_args.gfx942_megamoe_verify_width(),
             get_require_mlp_sync=lambda: self.require_mlp_sync,
         )
 

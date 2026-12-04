@@ -38,6 +38,19 @@ def _all_active_dp_ranks_prefill(forward_modes):
     )
 
 
+def _check_gfx942_megamoe_batch(
+    counts: list[int], modes: list[int], attn_tp_size: int, verify_width: int
+) -> None:
+    # DECODE is counted in requests at the scheduler; the target's verify
+    # forward expands them to token rows. EXTEND already carries token counts.
+    max_tokens = max(
+        n * verify_width if mode == ForwardMode.DECODE else n
+        for n, mode in zip(counts, modes, strict=True)
+    )
+    decode = not any(ForwardMode(mode).is_extend() for mode in modes)
+    ServerArgs.check_gfx942_megamoe_rows(max_tokens, attn_tp_size, decode=decode)
+
+
 @dataclass
 class MLPSyncBatchInfo:
     dp_size: int
@@ -91,7 +104,12 @@ class MLPSyncBatchInfo:
             dtype=dtype,
         )
 
-    def all_gather(self, device, group: torch.distributed.ProcessGroup):
+    def all_gather(
+        self,
+        device,
+        group: torch.distributed.ProcessGroup,
+        mega_verify_width: Optional[int] = None,
+    ):
         local_info_tensor = self._get_local_tensor(device=device)
         global_info_tensor = torch.empty(
             (self.dp_size, self.tp_size * self.cp_size, 7),
@@ -119,13 +137,16 @@ class MLPSyncBatchInfo:
         # Reuse the existing metadata transfer/collective for a rank-consistent SP
         # decision. is_extend_in_batch alone also includes TARGET_VERIFY and MIXED.
         sp_enabled = envs.SGLANG_ENABLE_MIMO_SWA_SP.get()
-        metadata_columns = 6 if sp_enabled else 2
+        metadata_columns = 6 if sp_enabled or mega_verify_width is not None else 2
         cpu_data = tp0_info[:, :metadata_columns].cpu()
         self.global_num_tokens = cpu_data[:, 0].tolist()
         self.global_num_tokens_for_logprob = cpu_data[:, 1].tolist()
-        self.all_extend_in_batch = sp_enabled and _all_active_dp_ranks_prefill(
-            cpu_data[:, 5].tolist()
-        )
+        modes = cpu_data[:, 5].tolist() if metadata_columns == 6 else []
+        self.all_extend_in_batch = sp_enabled and _all_active_dp_ranks_prefill(modes)
+        if mega_verify_width is not None:
+            _check_gfx942_megamoe_batch(
+                self.global_num_tokens, modes, self.tp_size, mega_verify_width
+            )
         self.can_cuda_graph = bool(tp0_info[:, 2].min().item())
         self.is_extend_in_batch = bool(tp0_info[:, 3].max().item())
         self.can_run_breakable_cuda_graph = bool(tp0_info[:, 6].min().item())
@@ -174,6 +195,7 @@ def prepare_mlp_sync_batch_raw(
     require_mlp_tp_gather: bool,
     disable_overlap_schedule: bool,
     offload_tags: set[str],
+    mega_verify_width: Optional[int] = None,
 ):
     # Check if other DP workers have running batches
     if (
@@ -201,7 +223,9 @@ def prepare_mlp_sync_batch_raw(
             or num_tokens_for_logprob == local_batch.batch_size()
         )
 
-    skip_all_gather = envs.SGLANG_SCHEDULER_SKIP_ALL_GATHER.get()
+    skip_all_gather = envs.SGLANG_SCHEDULER_SKIP_ALL_GATHER.get() and not (
+        mega_verify_width is not None and dp_size > 1
+    )
     can_cuda_graph = (
         local_batch is None
         or local_batch.forward_mode.is_decode_or_idle()
@@ -244,12 +268,19 @@ def prepare_mlp_sync_batch_raw(
     )
 
     if not skip_all_gather:
-        mlp_sync_info.all_gather(device=device, group=group)
+        mlp_sync_info.all_gather(
+            device=device, group=group, mega_verify_width=mega_verify_width
+        )
 
         mlp_sync_info.tbo_split_seq_index, mlp_sync_info.global_forward_mode = (
             tbo_preparer.compute_output(
                 mlp_sync_info.tp0_info[:, 4:6],
             )
+        )
+    elif mega_verify_width is not None:
+        # DP1 can skip the gather; all attention TP ranks share this input.
+        _check_gfx942_megamoe_batch(
+            [num_tokens], [local_forward_mode], attn_tp_size, mega_verify_width
         )
 
     # Decide whether to emit idle batch
@@ -291,6 +322,7 @@ class SchedulerDPAttnAdapter:
     enable_overlap: bool
     spec_algorithm: SpeculativeAlgorithm
     get_require_mlp_sync: Callable[[], bool]
+    mega_verify_width: Optional[int] = None
 
     def prepare_mlp_sync_batch(self, local_batch: ScheduleBatch):
         return prepare_mlp_sync_batch_raw(
@@ -305,6 +337,7 @@ class SchedulerDPAttnAdapter:
             require_mlp_tp_gather=require_mlp_tp_gather(self.server_args),
             disable_overlap_schedule=self.server_args.disable_overlap_schedule,
             offload_tags=self.offload_tags,
+            mega_verify_width=self.mega_verify_width,
         )
 
     def maybe_prepare_mlp_sync_batch(

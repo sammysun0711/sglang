@@ -1060,7 +1060,7 @@ class ServerArgs:
 
         # Validate the CuteDSL A2A token budget now that num_tokens_per_bs is final.
         self._validate_cutedsl_a2a_token_budget()
-        if self.moe_a2a_backend == "megamoe" and is_gfx942_supported():
+        if self.gfx942_megamoe_verify_width() is not None:
             self._validate_gfx942_megamoe_capacity()
 
         # Handle model loading format.
@@ -3759,10 +3759,10 @@ class ServerArgs:
     def _validate_gfx942_megamoe_capacity(self):
         mtpr = envs.SGLANG_AMD_FLYDSL_MEGA_MOE_MTPR.get()
         small = envs.SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR.get()
-        if not (0 <= small <= mtpr and 1 <= mtpr <= 16384):
+        if not 1 <= mtpr <= 16384 or small < 0:
             raise ValueError(
                 "gfx942 MegaMoE needs 1 <= SGLANG_AMD_FLYDSL_MEGA_MOE_MTPR <= 16384 "
-                "and a decode capacity between zero and that limit"
+                "and a non-negative SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR"
             )
         if self.enable_two_batch_overlap:
             raise ValueError(
@@ -3779,33 +3779,34 @@ class ServerArgs:
             raise ValueError(
                 "gfx942 MegaMoE requires SGLANG_USE_AITER=1 and the AITER runner"
             )
-        dp = self.dp_size if self.enable_dp_attention else 1
-        attn_tp = self.tp_size // dp
-        # _handle_data_parallelism has already divided the chunk by DP.
-        if self.disaggregation_mode != "decode" and (
-            self.chunked_prefill_size <= 0 or self.chunked_prefill_size > mtpr * attn_tp
-        ):
+
+    def gfx942_megamoe_verify_width(self) -> Optional[int]:
+        if self.moe_a2a_backend == "megamoe" and is_gfx942_supported():
+            return (
+                (self.speculative_num_draft_tokens or 1)
+                if self.speculative_algorithm
+                else 1
+            )
+        return None
+
+    @staticmethod
+    def check_gfx942_megamoe_rows(
+        max_dp_tokens: int, attn_tp_size: int, *, decode: bool
+    ):
+        # Attention TP pads the token dimension before scattering. An idle DP
+        # still participates with one sentinel row. Each source rank needs its
+        # own shard only, irrespective of how many rows route to an expert.
+        rows = max(1, (max_dp_tokens + attn_tp_size - 1) // attn_tp_size)
+        capacity = envs.SGLANG_AMD_FLYDSL_MEGA_MOE_MTPR.get()
+        name = "SGLANG_AMD_FLYDSL_MEGA_MOE_MTPR"
+        if decode and (small := envs.SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR.get()):
+            capacity = small
+            name = "SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR"
+        if rows > capacity:
             raise ValueError(
-                f"gfx942 MegaMoE prefill needs a positive chunk fitting {mtpr} rows/rank "
-                f"after attention TP{attn_tp} scattering (per-DP chunk {self.chunked_prefill_size})"
+                f"gfx942 MegaMoE needs {rows} rows/rank after attention TP{attn_tp_size} "
+                f"scatter (largest DP input {max_dp_tokens} tokens), but {name}={capacity}"
             )
-        if self.disaggregation_mode != "prefill":
-            if self.max_running_requests is None:
-                if small:
-                    raise ValueError(
-                        "MegaMoE decode capacity needs --max-running-requests"
-                    )
-                return
-            tokens = max(
-                self.speculative_num_draft_tokens or 1, self.speculative_eagle_topk or 1
-            )
-            # The graph runner can round the request pool up to attention TP size.
-            requests = self.max_running_requests // dp
-            bound = ((requests + attn_tp - 1) // attn_tp) * tokens
-            if bound > (small or mtpr):
-                raise ValueError(
-                    f"gfx942 MegaMoE decode needs {bound} rows/rank, capacity {small or mtpr}"
-                )
 
     def _handle_a2a_moe(self):
         if self.enable_deepep_waterfill and self.moe_a2a_backend != "deepep":

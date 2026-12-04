@@ -388,6 +388,19 @@ class DecodeCudaGraphRunner(BaseCudaGraphRunner):
         # Attention backend
         self.max_bs = max(self.capture_bs)
         self.max_num_token = self.max_bs * self.num_tokens_per_bs
+        if (
+            not model_runner.is_draft_worker
+            and model_runner.server_args.gfx942_megamoe_verify_width() is not None
+        ):
+            # A graph can pad past the eager request count. Every EP rank
+            # captures these same resolved token shapes before replay.
+            model_runner.server_args.check_gfx942_megamoe_rows(
+                self.max_num_token,
+                get_attention_tp_size(),
+                decode=self.capture_forward_mode.is_decode_or_idle()
+                or self.capture_forward_mode.is_target_verify(),
+            )
+
         self.attn_backend.init_cuda_graph_state(self.max_bs, self.max_num_token)
 
         # Init PDMux if needed

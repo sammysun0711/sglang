@@ -753,6 +753,7 @@ def test_tbo_sync_metadata_matches_tp_group_size(monkeypatch, attn_dp_size):
     )
     adapter = SimpleNamespace(
         server_args=SimpleNamespace(dp_size=2, disable_overlap_schedule=False),
+        mega_verify_width=None,
         ps=SimpleNamespace(attn_dp_size=attn_dp_size, attn_tp_size=4, attn_cp_size=1),
         tp_group=group,
         get_idle_batch=lambda: pytest.fail("an active batch must not become idle"),

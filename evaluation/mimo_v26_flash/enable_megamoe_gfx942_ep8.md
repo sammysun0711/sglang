@@ -1,6 +1,6 @@
 # 在 MI300X 上启用 MiMo-V2.6-Flash EP8 MegaMoE
 
-2026-12-04 在单机 8 × MI300X（gfx942）上实测了 `MiMo-V2.6-Flash-MOPD`。全局 TP8、EP8，attention 为 DP2 × TP4，dense TP1。DFlash block size 为 8，draft 使用基线已有的 attention 和 KV 实现。两个 EP8 启动脚本都通过 `MOE_A2A_BACKEND=megamoe` 选择新后端，默认后端仍为 MoRI。
+2026-12-04 在单机 8 × MI300X（gfx942）上实测了 `MiMo-V2.6-Flash-MOPD`。全局 TP8、EP8，attention 为 DP2 × TP4，dense TP1。DFlash block size 为 8，draft 使用基线已有的 attention 和 KV 实现。本分支的 EP8 prefill 和 decode 启动脚本默认使用 MegaMoE。设置 `MOE_A2A_BACKEND=mori` 可切换到 MoRI。
 
 ## 集成到 fork
 
@@ -24,7 +24,7 @@ SGLang 源分支的三个提交 `a95324c5c6`、`c12fcb3fad`、`e8f5b1ec24` 提�
 
 ```bash
 git -C /workspace/aiter format-patch --stdout e595aec16c..e39ee532e > /tmp/mimo-aiter.patch
-git -C /workspace/sglang format-patch --stdout c5ff0ae200..a0afd348c5 > /tmp/mimo-sglang.patch
+git -C /workspace/sglang format-patch --stdout c5ff0ae200..mimo-v26-flash-ep8-megamoe-gfx942 > /tmp/mimo-sglang.patch
 # 在对应 fork 基线上的工作分支执行
 git -C "$TARGET_AITER" am -3 /tmp/mimo-aiter.patch
 git -C "$TARGET_SGLANG" am -3 /tmp/mimo-sglang.patch

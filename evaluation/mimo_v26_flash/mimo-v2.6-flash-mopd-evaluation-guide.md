@@ -150,10 +150,10 @@ cd /sgl-workspace/sglang/evaluation/
 
 ### 3.2. Run DP2/TP8 with DP attention and EP8 prefill benchmark
 
-Launch global TP8 with DP attention, MORI EP8,
-and DFlash block 8. TBO is disabled in this launcher. The global prefill chunk
-is 32768, giving 16384 tokens per DP; the default MORI dispatch capacity is
-also 16384 tokens per rank.
+This branch's EP8 prefill launcher defaults to AITER MegaMoE with global TP8,
+DP attention and DFlash block 8. TBO is disabled in this launcher. The global
+prefill chunk of 32768 gives 16384 tokens per DP. Set `MOE_A2A_BACKEND=mori`
+for the MoRI baseline, which defaults to a dispatch capacity of 16384 tokens per rank.
 
 ```bash
 cd /sgl-workspace/sglang/evaluation/mimo_v26_flash
@@ -179,7 +179,7 @@ The launcher sizes the large-M path for 4096 rows per EP rank after the
 two DP groups and their TP4 attention shards split the global chunk.
 
 ```bash
-MOE_A2A_BACKEND=megamoe PERFORMANCE_MODE=0 SGLANG_MXFP4_TO_FP8_128BLOCK=0 \
+PERFORMANCE_MODE=0 SGLANG_MXFP4_TO_FP8_128BLOCK=0 \
   ./launch_mimo_v26_flash_dp2_tp8_ep8_dpa_accuracy_baseline.sh
 ```
 
@@ -218,11 +218,10 @@ with **`PERFORMANCE_MODE=0`** to enable real expert routing. Set `ENABLE_DFLASH=
 for target-only accuracy or `ENABLE_DFLASH=1` for DFlash accuracy, then follow
 the GSM8K evaluation steps in section 8.
 
-`SGLANG_ENABLE_MIMO_SWA_SP` is the shared SP enable flag for both supported
-TP8/DP2/EP1 and MORI/EP configurations. The implementation selects the path
-from the topology and backend. The TP path also shards residuals and MoE
-inputs; the EP path retains MORI expert dispatch/combine. Both launchers
-enable the flag by default; set it to `0` to disable their SP path.
+`SGLANG_ENABLE_MIMO_SWA_SP` controls SWA sequence parallelism for TP8/DP2/EP1
+and for EP8 with MegaMoE or MoRI. The TP path also shards residuals and MoE
+inputs. The EP path uses the selected backend for expert dispatch and combine.
+Both launchers enable the flag by default. Set it to `0` to disable their SP path.
 Eligible TP SP layers select the PyHIP FP8 MoE internally. Unsupported MoE
 layouts or workspace sizes retain the AITER/reduce-scatter fallback. Full
 attention uses the ordinary output projection and communicator reduction;
@@ -258,18 +257,19 @@ SGLANG_AITER_PA_DECODE_IMPL=flydsl \
 ./launch_mimo_v26_flash_dp2_tp8_ep1_dpa_decode_fake_prefill_baseline.sh
 ```
 
-### 4.2 Launch the DP2/TP8 w/ DP attention for EP8 + MoRI decode server
+### 4.2 Launch the DP2/TP8 EP8 decode server
 
-Start this launcher in place of EP1 for native A8W4 and MoRI all-to-all. On ROCm 7.14.1, cap the full-token KV pool per worker to leave room for target and draft graph capture across all eight ranks. The executable launcher in the merged SGLang pin contains the MoRI-aware path. It sets fake expert routing for this throughput benchmark.
+This branch's EP8 decode launcher defaults to AITER MegaMoE with native MXFP4
+experts and the small-M decode kernel. Set `MOE_A2A_BACKEND=mori` for the MoRI
+baseline. On ROCm 7.14.1, cap the full-token KV pool per worker to leave room
+for target and draft graph capture across all eight ranks.
 
 ```bash
 cd /sgl-workspace/sglang/evaluation/mimo_v26_flash
 ./launch_mimo_v26_flash_dp2_tp8_ep8_dpa_decode_fake_prefill_baseline.sh
 ```
 
-Set `MOE_A2A_BACKEND=megamoe` on this launcher for AITER MegaMoE with native
-MXFP4 experts and the small-M decode kernel. The fake KV transfer and simulated
-DFlash acceptance apply to this benchmark as well.
+The benchmark uses fake expert routing, fake KV transfer and simulated DFlash acceptance.
 
 Use `DRY_RUN=1` to inspect the command without starting the server.
 

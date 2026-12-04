@@ -4,6 +4,7 @@ set -euo pipefail
 # MiMo-V2.6: convert checkpoint MXFP4 experts once at load time to FP8
 # 128x128 blockscale weights. Activations remain dynamically quantized.
 # Global TP8 / EP8, DP2 with attention TP4, and optional DFlash block 8.
+# EP8 defaults to MegaMoE. Set MOE_A2A_BACKEND=mori for the MoRI baseline.
 # ENABLE_DFLASH=1 (default) runs a TP4 draft in each DP group; 0 is target-only.
 # Defaults: global chunk 32768 and request limit 192, or 16384 / 96 per DP.
 # PERFORMANCE_MODE=1 uses fake routing for performance tests.
@@ -25,7 +26,7 @@ if [[ -n "${AITER_ROOT:-}" ]]; then
 fi
 export PYTHONPATH="${SGLANG_ROOT}/python${PYTHONPATH:+:${PYTHONPATH}}"
 
-MOE_A2A_BACKEND="${MOE_A2A_BACKEND:-mori}"
+MOE_A2A_BACKEND="${MOE_A2A_BACKEND:-megamoe}"
 case "${MOE_A2A_BACKEND}" in
   mori) export SGLANG_MXFP4_TO_FP8_128BLOCK=1 ;;
   megamoe)

@@ -4,7 +4,8 @@ set -euo pipefail
 # Eight GPUs: global TP8 / EP8, two attention TP4 groups, dense TP1, DFlash.
 # Fake-prefill decode launcher for gfx942 with simulated acceptance mean 3.5.
 # Throughput tests use fake expert routing, fake prefill, and simulated acceptance.
-# Default: native MXFP4 EP A8W4 weights, with FP8 dispatch / BF16 combine.
+# EP8 defaults to MegaMoE with native MXFP4 experts (A8W4).
+# Set MOE_A2A_BACKEND=mori for the MoRI baseline.
 # Native EP A8W4 uses built-in kernel configs; AITER_CONFIG_FMOE is optional
 # for AITER paths that consume an external MoE recipe.
 # Local MoE shape: model_dim=4096, inter_dim=2048, expert=32, topk=8.
@@ -157,7 +158,7 @@ export SGLANG_AITER_MIMO_FRESH_BF16_SWA_VARLEN=0
 export SGLANG_SIMULATE_ACC_LEN=3.5
 export SGLANG_SIMULATE_ACC_METHOD=match-expected
 
-MOE_A2A_BACKEND="${MOE_A2A_BACKEND:-mori}"
+MOE_A2A_BACKEND="${MOE_A2A_BACKEND:-megamoe}"
 a2a_args=(--moe-a2a-backend "${MOE_A2A_BACKEND}")
 if [[ "${MOE_A2A_BACKEND}" == "megamoe" ]]; then
   export MORI_SHMEM_HEAP_SIZE="${MORI_SHMEM_HEAP_SIZE:-8G}"

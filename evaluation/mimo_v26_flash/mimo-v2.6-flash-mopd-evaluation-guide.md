@@ -96,7 +96,7 @@ cd ..
 
 ### Install FlyDSL
 
-Install FlyDSL runtime version that compatible with aiter
+The `integration/mimo-fp4-dflash` baseline pins the following FlyDSL version. The gfx942 MegaMoE worktrees pin FlyDSL 0.5.3. [MegaMoE integration and EP8 results](enable_megamoe_gfx942_ep8.md)
 
 ```bash
 pip install flydsl==0.3.2

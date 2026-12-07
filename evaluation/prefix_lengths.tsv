@@ -1,0 +1,14 @@
+# Input tokens  Target cache percent  Raw prefix tokens
+# Reference calibration: ../../../glm5.3-mi325x-eval/prefix_lengths.tsv
+# GLM-5.3 and GLM-5.3-PTPC tokenizer/config hashes match (2026-12-07).
+# EvalScope random seed 42; validate actual cache with server-reported usage.
+8192    30    2342
+32768   30    9454
+32768   60    18908
+32768   90    28331
+65536   30    18908
+65536   60    37808
+65536   90    56705
+131072  30    37808
+131072  60    75594
+131072  90    113347

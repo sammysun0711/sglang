@@ -1,0 +1,6 @@
+# Evaluation clients; use the existing ROCm/SGLang/AITER runtime.
+lm_eval[api,hf]==0.4.13
+evalscope[perf]==1.15.1
+
+# Tokenizer version used to validate the prefix-cache presets.
+transformers==5.19.0

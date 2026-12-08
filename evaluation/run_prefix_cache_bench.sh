@@ -54,6 +54,14 @@ done
 if [[ "$DRY_RUN" != 1 ]]; then
   for tool in curl jq evalscope; do command -v "$tool" >/dev/null || die "Missing command: $tool"; done
   [[ ! -e "$OUT_DIR" ]] || die "Output already exists; choose a new OUT_DIR: $OUT_DIR"
+  for rate in "${CACHES[@]}"; do
+    if (( rate > 0 )); then
+      curl -fsS --max-time 10 --header @- "$URL/server_info" <<< "$ADMIN_HEADER" \
+        | jq -e '.enable_cache_report == true' >/dev/null \
+        || die 'Nonzero cache cases require a server launched with --enable-cache-report.'
+      break
+    fi
+  done
   mkdir -p "$OUT_DIR"; OUT_DIR=$(cd "$OUT_DIR" && pwd)
   printf '%s\n' 'input_tokens,output_tokens,target_cache_pct,actual_cache_pct,ttft_p90_s,tpot_mean_ms,tpot_p90_ms,output_tok_s,total_tok_s,success,requests,valid' > "$OUT_DIR/performance.csv"
   printf '# %s performance\n\nConcurrency %s; %s measured requests; %s excluded warmups; seed 42. Throughput is aggregate for the serving instance. Cache tolerance: %s percentage points.\n\n' "$MODEL_NAME" "$CONCURRENCY" "$NUMBER" "$WARMUP" "$CACHE_TOLERANCE" > "$OUT_DIR/performance.md"

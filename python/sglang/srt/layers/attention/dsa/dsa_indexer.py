@@ -63,6 +63,7 @@ from sglang.srt.layers.attention.dsa.utils import (
     resolve_fp8_paged_mqa_logits_fn,
     resolve_num_sms,
     resolve_paged_mqa_logits_metadata_fn,
+    resolve_rocm_fp8_mqa_logits_fn,
     use_bf16_indexer_logits,
 )
 from sglang.srt.layers.attention.graph_variants import DSA_DENSE
@@ -2060,7 +2061,7 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
                         ks_cpu=ks_cpu,
                     )  # fmt: skip
                 elif _is_hip:
-                    from aiter.ops.triton.fp8_mqa_logits import fp8_mqa_logits
+                    fp8_mqa_logits = resolve_rocm_fp8_mqa_logits_fn()
 
                     kv, scale = kv_fp8
                     # Match the CUDA deep_gemm path (clean_logits=False): the topk
@@ -2140,7 +2141,7 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
                         ks_cpu=None if ks_cpu is None else ks_cpu[start:end],
                     )  # fmt: skip
                 elif _is_hip:
-                    from aiter.ops.triton.fp8_mqa_logits import fp8_mqa_logits
+                    fp8_mqa_logits = resolve_rocm_fp8_mqa_logits_fn()
 
                     kv, scale = kv_fp8
                     # clean_logits=False: topk transform handles masking (see above)

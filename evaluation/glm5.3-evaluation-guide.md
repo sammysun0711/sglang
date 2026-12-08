@@ -26,6 +26,24 @@ Install the evaluation dependencies from this folder:
 ```bash
 apt-get install -y jq
 python3 -m pip install -r requirements.txt
+
+# Clean up old sglang and aiter package
+pip uninstall sglang sglang-kernel sgl-kernel amd-aiter
+rm -rf /sgl-workspace/sglang /sgl-workspace/aiter
+
+# Install sglang
+cd /sgl-workspace
+git clone https://github.com/sammysun0711/sglang -b glm5.3-blockscale-gfx942
+cd sglang && pip install --upgrade pip && cd python/sglang/kernels/aot && rm -rf pyproject.toml && mv pyproject_rocm.toml pyproject.toml && python3 setup_rocm.py install
+cd ../../../..  && rm -rf python/pyproject.toml && mv python/pyproject_other.toml python/pyproject.toml && pip install --no-deps --no-build-isolation -e "python[all_hip]"
+cd ..
+
+# Install aiter
+git clone https://github.com/sammysun0711/aiter -b glm5.3-blockscale-gfx942
+cd aiter
+git submodule update --init 3rdparty/composable_kernel
+pip install -e .
+cd ..
 ```
 
 ### 3. Launch SGLang server
@@ -43,12 +61,13 @@ Wait for the server-ready message, then run in terminal 2 from the same folder:
 OUT_DIR=runs/glm5.3_gsm8k case=glm5.3 ./run_gsm8k_acc.sh
 ```
 
-local-chat-completions ({'model': 'glm-5.3', 'tokenizer': '/models/GLM-5.3', 'base_url': 'http://127.0.0.1:30000/v1/chat/completions', 'num_concurrent': 8, 'max_retries': 3, 'max_gen_toks': 4096, 'max_length': 32768, 'timeout': 1800, 'tokenized_requests': False, 'eos_string': ''}), gen_kwargs: ({'temperature': 0}), limit: None, num_fewshot: 8, batch_size: 1
 
-| Tasks | Version | Filter           | n-shot | Metric      |    |  Value |    | Stderr |
-| ----- | ------: | ---------------- | -----: | ----------- | -- | -----: | -- | -----: |
-| gsm8k |       3 | flexible-extract |      8 | exact_match | ↑ | 0.9704 | ± | 0.0047 |
-|       |         | strict-match     |      8 | exact_match | ↑ | 0.9704 | ± | 0.0047 |
+| Tasks | Version | Filter           | n-shot | Metric      |    | Value |    |  Stderr |
+| ----- | ------: | ---------------- | -----: | ----------- | -- | ----: | -- | ------: |
+| gsm8k |       3 | flexible-extract |      8 | exact_match | ↑ | 97.34 | ± | 0.44 pp |
+|       |         | strict-match     |      8 | exact_match | ↑ | 97.42 | ± | 0.44 pp |
+
+The completed the full performance matrix and scored **97.35% flexible-extract / 97.42% strict-match** on all 1319 GSM8K questions.
 
 ### 5. Run performance benchmark
 
@@ -72,7 +91,7 @@ is fixed to preserve that calibration; an 8192-token / 30% smoke preset is inclu
 If you want to specifiy single ISL/OSL/Con (32768/512/8) test, you may use follow command:
 
 ```bash
-DEFAULT_MODEL=/models/GLM-5.3  DEFAULT_MODEL=/models/GLM-5.3 INPUT_LENGTHS=32768 OUTPUT_LENGTHS=512 \
+MODEL_NAME=/models/GLM-5.3 TOKENIZER=/models/GLM-5.3 INPUT_LENGTHS=32768 OUTPUT_LENGTHS=512 \
 CACHE_RATES="0" CONCURRENCY=8 NUMBER=64 WARMUP=8 OUT_DIR=runs/perf_results bash run_prefix_cache_bench.sh
 ```
 

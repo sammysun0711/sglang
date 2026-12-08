@@ -12,6 +12,8 @@ if [[ -z "${SGLANG_ADMIN_API_KEY:-}" ]]; then
   SGLANG_ADMIN_API_KEY=$(<"$WORK_DIR/.sglang-admin-key")
 fi
 export SGLANG_ADMIN_API_KEY
+
+export SGLANG_DSA_GFX942_FLYDSL_MQA_LOGITS=1
 mkdir -p "$WORK_DIR/logs"
 echo "Launching on port 30001 with admin authentication enabled."
 
@@ -19,8 +21,8 @@ sglang serve \
   --model-path /models/GLM-5.3 \
   --tp 8 \
   --chunked-prefill-size 32768 \
-  --mem-fraction-static 0.85 \
-  --cuda-graph-max-bs-decode 64 \
+  --mem-fraction-static "${MEM_FRACTION_STATIC:-0.85}" \
+  --cuda-graph-max-bs-decode "${CUDA_GRAPH_MAX_BS_DECODE:-64}" \
   --max-running-requests 64 \
   --watchdog-timeout 1200 \
   --host 0.0.0.0 \
@@ -33,6 +35,6 @@ sglang serve \
   --speculative-accept-threshold-single 1 --speculative-accept-threshold-acc 1 \
   --speculative-use-rejection-sampling --speculative-adaptive \
   --speculative-adaptive-config "$WORK_DIR/adaptive_glm53.json" \
-  --enable-fused-qk-norm-rope --enable-dp-lm-head  --enable-aiter-allreduce-fusion \
+  --enable-fused-qk-norm-rope --enable-dp-lm-head --enable-aiter-allreduce-fusion --enable-cache-report \
   --kv-cache-dtype bf16 \
   2>&1 | tee "$WORK_DIR/logs/glm5.3-dsa-mtp-advaptive-bf16-kv.log"

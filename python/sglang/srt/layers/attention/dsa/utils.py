@@ -27,7 +27,14 @@ from sglang.srt.runtime_context import (
     get_parallel,
     process_model_config,
 )
-from sglang.srt.utils import get_bool_env_var, is_cuda, is_hip, is_musa, is_npu
+from sglang.srt.utils import (
+    get_bool_env_var,
+    is_cuda,
+    is_gfx942_supported,
+    is_hip,
+    is_musa,
+    is_npu,
+)
 from sglang.srt.utils.aiter import use_aiter
 from sglang.srt.utils.common import ceil_div
 
@@ -648,6 +655,20 @@ def _fp8_mqa_logits_torch(
     positions = torch.arange(num_kv, device=logits.device).unsqueeze(0)
     valid = (positions >= ks.unsqueeze(1)) & (positions < ke.unsqueeze(1))
     return logits.masked_fill_(~valid, 0.0)
+
+
+@lru_cache(maxsize=1)
+def resolve_rocm_fp8_mqa_logits_fn():
+    if is_gfx942_supported() and envs.SGLANG_DSA_GFX942_FLYDSL_MQA_LOGITS.get():
+        # Explicit opt-in: an unavailable FlyDSL must fail rather than silently
+        # benchmark the Triton baseline. Paged decode logits use another path.
+        from aiter.ops.flydsl import flydsl_fp8_mqa_logits
+
+        logger.info("DSA gfx942 gathered MQA logits: AITER FlyDSL")
+        return flydsl_fp8_mqa_logits
+    from aiter.ops.triton.fp8_mqa_logits import fp8_mqa_logits
+
+    return fp8_mqa_logits
 
 
 @lru_cache(maxsize=1)

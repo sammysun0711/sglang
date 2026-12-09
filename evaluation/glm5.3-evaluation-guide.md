@@ -1,4 +1,4 @@
-## GLM-5.3 Blockscale Model evaluation on 8 × MI325X
+## GLM-5.3 Blockscale Model Evaluation Guide on MI325X
 
 **Docker image:** rocm/sgl-dev:v1.0.0-rocm10-mi30x-20261206
 
@@ -61,11 +61,10 @@ Wait for the server-ready message, then run in terminal 2 from the same folder:
 OUT_DIR=runs/glm5.3_gsm8k case=glm5.3 ./run_gsm8k_acc.sh
 ```
 
-
-| Tasks | Version | Filter           | n-shot | Metric      |    | Value |    |  Stderr |
-| ----- | ------: | ---------------- | -----: | ----------- | -- | ----: | -- | ------: |
-| gsm8k |       3 | flexible-extract |      8 | exact_match | ↑ | 97.34 | ± | 0.44 pp |
-|       |         | strict-match     |      8 | exact_match | ↑ | 97.42 | ± | 0.44 pp |
+| Tasks | Version | Filter           | n-shot | Metric      |    | Value |    | Stderr (percentage points) |
+| ----- | ------: | ---------------- | -----: | ----------- | -- | ----: | -- | --------------------------: |
+| gsm8k |       3 | flexible-extract |      8 | exact_match | ↑ | 97.34 | ± |                     0.44 pp |
+|       |         | strict-match     |      8 | exact_match | ↑ | 97.42 | ± |                     0.44 pp |
 
 The completed the full performance matrix and scored **97.35% flexible-extract / 97.42% strict-match** on all 1319 GSM8K questions.
 
@@ -103,3 +102,7 @@ reports / request database. Reports accumulate after each case. Throughputs are 
 ```bash
 ./run_sglang_profile.sh
 ```
+
+### 7. Evaluation result reference:
+
+Please refer to [glm5.3-blockscale-mi325x-performance-1209.md](glm5.3-blockscale-mi325x-performance-1209.md)
